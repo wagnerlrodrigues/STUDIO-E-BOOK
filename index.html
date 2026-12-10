@@ -2027,8 +2027,7 @@
             });
             event.target.value = '';
         }
-        function removeAnnex(idx) { projectState.annexes.splice(idx, 1); renderAnnexesEditor(); saveToStorage(); renderEbookPreview(); }
-            if (!confirmDestructive('Remover este anexo?')) return;
+        function removeAnnex(idx) { if (!confirmDestructive('Remover este anexo?')) return; projectState.annexes.splice(idx, 1); renderAnnexesEditor(); saveToStorage(); renderEbookPreview(); }
 
         /* ==========================================================================
            5. IMPORTAÇÃO E EXPORTAÇÃO DE PLANILHAS CSV E BACKUP JSON
