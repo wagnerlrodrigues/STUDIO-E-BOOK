@@ -235,6 +235,13 @@
                             <div class="text-[10px] text-rose-400/80">Limpar para novo conteúdo</div>
                         </div>
                     </button>
+                    <button onclick="restoreLastBackup()" class="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-700 flex items-center gap-2 text-amber-300 border-t border-slate-700/60">
+                        <i class="ph-bold ph-arrow-counter-clockwise"></i>
+                        <div>
+                            <div class="font-bold">Restaurar último backup</div>
+                            <div class="text-[10px] text-slate-400">Volta ao estado salvo antes da última troca, limpeza ou importação</div>
+                        </div>
+                    </button>
                 </div>
             </div>
 
@@ -247,6 +254,8 @@
                 <i class="ph-bold ph-download-simple text-sky-400"></i>
                 <span class="hidden xl:inline">Salvar</span>
             </button>
+
+            <span id="storage-meter" title="Espaço usado no armazenamento local (limite aproximado de 5 MB). Exporte o JSON com o botão Salvar para fazer backup." class="hidden md:inline-flex px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-semibold border border-slate-700">Armazenamento: —</span>
 
             <label class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 border border-slate-700 transition cursor-pointer" title="Carregar arquivo .JSON salvo">
                 <i class="ph-bold ph-upload-simple text-purple-400"></i>
@@ -1240,14 +1249,119 @@
             }
             populateAllEditors();
             renderEbookPreview();
+            updateStorageMeter();
         };
 
+        const STORAGE_QUOTA_BYTES = 5 * 1024 * 1024; // limite aproximado do localStorage por origem
+        const STORAGE_BACKUP_KEY = 'ifpi_ebook_studio_v2_backup';
+        function estimateProjectBytes(state) {
+            try { return new Blob([JSON.stringify(state || projectState)]).size; }
+            catch (e) { return JSON.stringify(state || projectState).length; }
+        }
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+        }
+        function updateStorageMeter() {
+            const el = document.getElementById('storage-meter');
+            if (!el) return;
+            const bytes = estimateProjectBytes();
+            const pct = Math.round(bytes / STORAGE_QUOTA_BYTES * 100);
+            el.textContent = 'Armazenamento: ' + pct + '% \u2022 ' + formatBytes(bytes) + ' / ~5 MB';
+            el.style.color = pct >= 90 ? '#fca5a5' : pct >= 70 ? '#fcd34d' : '#a7f3d0';
+            el.style.borderColor = pct >= 90 ? '#7f1d1d' : pct >= 70 ? '#713f12' : '#334155';
+        }
         function saveToStorage() {
             try {
                 localStorage.setItem('ifpi_ebook_studio_v2', JSON.stringify(projectState));
+                updateStorageMeter();
             } catch (e) {
                 console.warn('Armazenamento local cheio. Exporte como .JSON para backup.');
+                updateStorageMeter();
+                showToast('Armazenamento local cheio! Exporte o projeto em JSON (botão Salvar) e remova fotos grandes antes de continuar.');
             }
+        }
+        function projectSlug() {
+            return ((projectState.meta.titlePrefix || '') + (projectState.meta.titleGradient || '') || 'projeto').toLowerCase().replace(/[^a-z0-9]/g, '_');
+        }
+        function downloadProjectJsonFile(filename) {
+            const blob = new Blob([JSON.stringify(projectState, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+        function backupFileName() {
+            const d = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            return 'ebook_' + projectSlug() + '-backup-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.json';
+        }
+        function backupProjectBeforeChange(reason) {
+            // Cópia rápida no navegador (para Restaurar último backup) + arquivo baixado.
+            try { localStorage.setItem(STORAGE_BACKUP_KEY, JSON.stringify(projectState)); } catch (e) { /* sem espaço: o download abaixo ainda vale */ }
+            try { downloadProjectJsonFile(backupFileName()); } catch (e) { /* download bloqueado: a cópia local acima continua valendo */ }
+            showToast('Backup automático feito antes de: ' + reason);
+        }
+        function confirmWithBackup(message, reason) {
+            if (!confirm(message)) return false;
+            backupProjectBeforeChange(reason);
+            return true;
+        }
+        function confirmDestructive(message) {
+            return confirm(message + '\n\nEsta ação não pode ser desfeita.');
+        }
+        function restoreLastBackup() {
+            const saved = localStorage.getItem(STORAGE_BACKUP_KEY);
+            if (!saved) { showToast('Nenhum backup automático encontrado.'); return; }
+            if (!confirm('Restaurar o último backup automático? O conteúdo atual será substituído.')) return;
+            try {
+                projectState = JSON.parse(saved);
+                if (!projectState.design) projectState = getLabMidiaProjectData();
+                populateAllEditors(); saveToStorage(); renderEbookPreview();
+                showToast('Backup restaurado!');
+            } catch (e) { showToast('Não foi possível restaurar o backup.'); }
+        }
+        function readFileAsDataURL(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('Falha ao ler o arquivo.'));
+                reader.readAsDataURL(file);
+            });
+        }
+        function compressImageFile(file, maxDim, quality) {
+            maxDim = maxDim || 1200;
+            quality = quality || 0.82;
+            if (!file || !file.type || file.type.indexOf('image/') !== 0) return Promise.reject(new Error('O arquivo não é uma imagem.'));
+            // Imagens pequenas já entram como estão, sem recompressão.
+            if (file.size <= 300 * 1024) return readFileAsDataURL(file);
+            return new Promise((resolve, reject) => {
+                const url = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+                        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+                        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w; canvas.height = h;
+                        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                        URL.revokeObjectURL(url);
+                        // PNG mantém o formato (preserva transparência de logos); foto vira JPEG.
+                        const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+                        resolve(canvas.toDataURL(mime, quality));
+                    } catch (err) { URL.revokeObjectURL(url); reject(err); }
+                };
+                img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Não foi possível carregar a imagem.')); };
+                img.src = url;
+            }).catch(() => readFileAsDataURL(file)); // se a compressão falhar, usa o original
+        }
+        function warnIfImageStillLarge(dataUrl, label) {
+            const approxBytes = Math.round(dataUrl.length * 0.75);
+            if (approxBytes > 1500 * 1024) showToast(label + ': imagem ainda grande (' + formatBytes(approxBytes) + '). Prefira fotos menores.');
         }
 
         function showToast(msg) {
@@ -1368,6 +1482,7 @@
         }
 
         function loadPresetProject(key) {
+            if (!confirmWithBackup('Carregar este projeto vai substituir TODO o conteúdo atual (textos, equipe, fotos e tabelas). Um backup automático será feito antes.', 'troca de projeto')) return;
             if (key === 'labmidia') {
                 projectState = getLabMidiaProjectData();
                 showToast('Projeto LABMÍDIA carregado!');
@@ -1443,15 +1558,16 @@
         function handleLogoUpload(event, key) {
             const file = event.target.files[0];
             if (!file) return;
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                projectState.meta[key] = e.target.result;
-                document.getElementById(key === 'projectLogo' ? 'editor-project-logo-preview' : 'editor-inst-logo-preview').src = e.target.result;
+            if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Escolha um arquivo de imagem.'); event.target.value = ''; return; }
+            compressImageFile(file).then(dataUrl => {
+                projectState.meta[key] = dataUrl;
+                document.getElementById(key === 'projectLogo' ? 'editor-project-logo-preview' : 'editor-inst-logo-preview').src = dataUrl;
                 saveToStorage();
                 renderEbookPreview();
+                warnIfImageStillLarge(dataUrl, 'Logo');
                 showToast('Logo atualizado com sucesso!');
-            };
-            reader.readAsDataURL(file);
+            }).catch(() => showToast('Não foi possível processar essa imagem.'));
+            event.target.value = '';
         }
 
         function resetLogo(key) {
@@ -1509,14 +1625,15 @@
         function uploadTeamPhoto(event, idx) {
             const file = event.target.files[0];
             if (!file) return;
-            const reader = new FileReader();
-            reader.onload = e => {
-                projectState.team[idx].photo = e.target.result;
+            if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Escolha um arquivo de imagem.'); event.target.value = ''; return; }
+            compressImageFile(file).then(dataUrl => {
+                projectState.team[idx].photo = dataUrl;
                 renderTeamEditor();
                 saveToStorage();
                 renderEbookPreview();
-            };
-            reader.readAsDataURL(file);
+                warnIfImageStillLarge(dataUrl, 'Foto da equipe');
+            }).catch(() => showToast('Não foi possível processar essa imagem.'));
+            event.target.value = '';
         }
         function addTeamMember() {
             projectState.team.push({ name: 'Novo Integrante', role: 'Monitor Extensionista', photo: createAvatarSvg('NI', projectState.design.c1) });
@@ -1525,6 +1642,7 @@
             renderEbookPreview();
         }
         function removeTeamMember(idx) {
+            if (!confirmDestructive('Remover este integrante da equipe?')) return;
             projectState.team.splice(idx, 1);
             renderTeamEditor();
             saveToStorage();
@@ -1544,17 +1662,19 @@
         }
         function handleIntroPhotosUpload(event) {
             Array.from(event.target.files).forEach(file => {
-                const reader = new FileReader();
-                reader.onload = e => {
-                    projectState.introPhotos.push(e.target.result);
+                if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
+                compressImageFile(file).then(dataUrl => {
+                    projectState.introPhotos.push(dataUrl);
                     renderIntroPhotosEditor();
                     saveToStorage();
                     renderEbookPreview();
-                };
-                reader.readAsDataURL(file);
+                    warnIfImageStillLarge(dataUrl, 'Foto da apresentação');
+                }).catch(() => showToast('Não foi possível processar uma das imagens.'));
             });
+            event.target.value = '';
         }
         function removeIntroPhoto(idx) {
+            if (!confirmDestructive('Remover esta foto da apresentação?')) return;
             projectState.introPhotos.splice(idx, 1);
             renderIntroPhotosEditor();
             saveToStorage();
@@ -1613,6 +1733,7 @@
             renderEbookPreview();
         }
         function removeScheduleRow(idx) {
+            if (!confirmDestructive('Remover esta linha do cronograma?')) return;
             projectState.schedule.splice(idx, 1);
             renderScheduleEditor();
             saveToStorage();
@@ -1684,6 +1805,7 @@
             renderEbookPreview();
         }
         function removeLessonPlan(idx) {
+            if (!confirmDestructive('Remover este plano de aula?')) return;
             projectState.lessonPlans.splice(idx, 1);
             renderLessonPlansEditor();
             saveToStorage();
@@ -1804,6 +1926,7 @@
             renderEbookPreview();
         }
         function removeClassReport(idx) {
+            if (!confirmDestructive('Remover este relatório?')) return;
             projectState.reports.splice(idx, 1);
             renderReportsEditor();
             saveToStorage();
@@ -1812,17 +1935,19 @@
         function uploadReportPhotos(event, repIdx) {
             if (!projectState.reports[repIdx].photos) projectState.reports[repIdx].photos = [];
             Array.from(event.target.files).forEach(file => {
-                const reader = new FileReader();
-                reader.onload = e => {
-                    projectState.reports[repIdx].photos.push(e.target.result);
+                if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
+                compressImageFile(file).then(dataUrl => {
+                    projectState.reports[repIdx].photos.push(dataUrl);
                     renderReportsEditor();
                     saveToStorage();
                     renderEbookPreview();
-                };
-                reader.readAsDataURL(file);
+                    warnIfImageStillLarge(dataUrl, 'Foto do relatório');
+                }).catch(() => showToast('Não foi possível processar uma das imagens.'));
             });
+            event.target.value = '';
         }
         function removeReportPhoto(repIdx, photoIdx) {
+            if (!confirmDestructive('Remover esta foto do relatório?')) return;
             projectState.reports[repIdx].photos.splice(photoIdx, 1);
             renderReportsEditor();
             saveToStorage();
@@ -1859,7 +1984,7 @@
 
         function updateGradeRow(idx, field, val) { projectState.grades[idx][field] = val; saveToStorage(); renderEbookPreview(); }
         function addGradeRow() { projectState.grades.push({ nome: 'NOVO ALUNO', nascimento: '01/01/2010', nota1: 8.5, nota2: 9.0 }); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
-        function removeGradeRow(idx) { projectState.grades.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
+        function removeGradeRow(idx) { if (!confirmDestructive('Remover este aluno da tabela de notas?')) return; projectState.grades.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
 
         function updateAttendanceRow(idx, field, val) {
             if (field === 'aulas') projectState.attendance[idx].aulas = val.split(',').map(s => s.trim().toUpperCase() || 'P').slice(0, 12);
@@ -1867,7 +1992,7 @@
             saveToStorage(); renderEbookPreview();
         }
         function addAttendanceRow() { projectState.attendance.push({ nome: 'NOVO ALUNO', nascimento: '01/01/2010', aulas: ['P','P','P','P','P','P','P','P','P','P','P','P'] }); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
-        function removeAttendanceRow(idx) { projectState.attendance.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
+        function removeAttendanceRow(idx) { if (!confirmDestructive('Remover este aluno da tabela de frequência?')) return; projectState.attendance.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
 
         function updateActivityRow(idx, field, val) {
             if (field === 'aulas') projectState.activities[idx].aulas = val.split(',').map(s => s.trim().toUpperCase() || 'S').slice(0, 12);
@@ -1875,7 +2000,7 @@
             saveToStorage(); renderEbookPreview();
         }
         function addActivityRow() { projectState.activities.push({ nome: 'NOVO ALUNO', nascimento: '01/01/2010', aulas: ['S','S','S','S','S','S','S','S','S','S','S','S'] }); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
-        function removeActivityRow(idx) { projectState.activities.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
+        function removeActivityRow(idx) { if (!confirmDestructive('Remover este aluno da tabela de atividades?')) return; projectState.activities.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
 
         function renderAnnexesEditor() {
             const container = document.getElementById('annexes-list');
@@ -1893,15 +2018,16 @@
         function addTextAnnex() { projectState.annexes.push({ type: 'text', title: 'Roteiro de Atividade / Anexo', content: 'Conteúdo do anexo...' }); renderAnnexesEditor(); saveToStorage(); renderEbookPreview(); }
         function handleAnnexImageUpload(event) {
             Array.from(event.target.files).forEach(file => {
-                const reader = new FileReader();
-                reader.onload = e => {
-                    projectState.annexes.push({ type: 'image', title: file.name.replace(/\.[^/.]+$/, ""), image: e.target.result });
+                if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
+                compressImageFile(file).then(dataUrl => {
+                    projectState.annexes.push({ type: 'image', title: file.name.replace(/\.[^/.]+$/, ""), image: dataUrl });
                     renderAnnexesEditor(); saveToStorage(); renderEbookPreview();
-                };
-                reader.readAsDataURL(file);
+                    warnIfImageStillLarge(dataUrl, 'Imagem do anexo');
+                }).catch(() => showToast('Não foi possível processar uma das imagens.'));
             });
+            event.target.value = '';
         }
-        function removeAnnex(idx) { projectState.annexes.splice(idx, 1); renderAnnexesEditor(); saveToStorage(); renderEbookPreview(); }
+        function removeAnnex(idx) { if (!confirmDestructive('Remover este anexo?')) return; projectState.annexes.splice(idx, 1); renderAnnexesEditor(); saveToStorage(); renderEbookPreview(); }
 
         /* ==========================================================================
            5. IMPORTAÇÃO E EXPORTAÇÃO DE PLANILHAS CSV E BACKUP JSON
@@ -1930,6 +2056,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.schedule && projectState.schedule.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODO o cronograma atual. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.schedule = rows.slice(1).map(r => ({ modulo: r[0]||'', periodo: r[1]||'', ministrantes: r[2]||'', horario: r[3]||'', titulo: r[4]||'', cargaHoraria: r[5]||'' }));
                 renderScheduleEditor(); saveToStorage(); renderEbookPreview(); showToast('Cronograma CSV importado!');
             };
@@ -1941,6 +2068,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.lessonPlans && projectState.lessonPlans.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODOS os planos de aula atuais. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.lessonPlans = rows.slice(1).map(r => ({ aula: r[0]||'01', modulo: r[1]||'MÓDULO I', titulo: r[2]||'', objetivos: (r[3]||'').replace(/\\n/g, '\n'), conteudo: (r[4]||'').replace(/\\n/g, '\n'), metodologia: (r[5]||'').replace(/\\n/g, '\n'), avaliacao: (r[6]||'').replace(/\\n/g, '\n') }));
                 renderLessonPlansEditor(); saveToStorage(); renderEbookPreview(); showToast('Planos de Aula importados!');
             };
@@ -1952,6 +2080,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.reports && projectState.reports.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODOS os relatórios atuais. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.reports = rows.slice(1).map(r => ({ aula: r[0]||'01', modulo: r[1]||'MÓDULO I', monitores: r[2]||'', apoio: r[3]||'', professor: r[4]||'', supervisor: r[5]||'', cargaHoraria: r[6]||'2 horas', data: r[7]||'', objetivo: r[8]||'', alinhamento: r[9]||'', planejamento: r[10]||'', dificuldades: r[11]||'', licoes: r[12]||'', feedback: r[13]||'', sugestoes: r[14]||'', photos: [] }));
                 renderReportsEditor(); saveToStorage(); renderEbookPreview(); showToast('Relatórios CSV importados!');
             };
@@ -1963,6 +2092,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.grades && projectState.grades.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de notas atual. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.grades = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', nota1: parseFloat((r[2]||'0').replace(',', '.'))||0, nota2: parseFloat((r[3]||'0').replace(',', '.'))||0 }));
                 renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Notas CSV importadas!');
             };
@@ -1974,6 +2104,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.attendance && projectState.attendance.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de frequência atual. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.attendance = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'P').toUpperCase()) }));
                 renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Frequência CSV importada!');
             };
@@ -1985,6 +2116,7 @@
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
+                if (projectState.activities && projectState.activities.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de atividades atual. Um backup automático será feito antes.', 'importação de CSV')) return;
                 projectState.activities = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'S').toUpperCase()) }));
                 renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Atividades CSV importadas!');
             };
@@ -2010,13 +2142,7 @@
         }
 
         function exportProjectJson() {
-            const blob = new Blob([JSON.stringify(projectState, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `ebook_${(projectState.meta.titlePrefix + projectState.meta.titleGradient || 'projeto').toLowerCase().replace(/[^a-z0-9]/g, '_')}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
+            downloadProjectJsonFile('ebook_' + projectSlug() + '.json');
             showToast('Projeto salvo em .JSON!');
         }
 
@@ -2025,7 +2151,9 @@
             const reader = new FileReader();
             reader.onload = e => {
                 try {
-                    projectState = JSON.parse(e.target.result);
+                    const parsed = JSON.parse(e.target.result);
+                    if (!confirmWithBackup('Carregar este arquivo JSON vai substituir TODO o conteúdo atual. Um backup automático será feito antes.', 'importação de JSON')) return;
+                    projectState = parsed;
                     if (!projectState.design) projectState.design = getLabMidiaProjectData().design;
                     populateAllEditors(); saveToStorage(); renderEbookPreview();
                     showToast('Projeto carregado com sucesso!');
@@ -2035,6 +2163,7 @@
         }
 
         function clearAllProject() {
+            if (!confirmWithBackup('Limpar o projeto vai apagar TODO o conteúdo atual (textos, equipe, fotos e tabelas). Um backup automático será feito antes.', 'limpeza do projeto')) return;
             projectState = {
                 design: { ...projectState.design },
                 meta: {
