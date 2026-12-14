@@ -1487,7 +1487,7 @@
         }
         function photoGridHtml(photos, layout, isA5) {
             const list = photos || [];
-            const height = isA5 ? 'h-[135mm]' : 'h-[195mm]';
+            const height = 'flex-1 min-h-0 w-full';
             const gap = isA5 ? 'gap-2.5' : 'gap-4';
             let gridClass = 'grid grid-cols-2 ' + gap + ' ' + height;
             if (list.length === 1) gridClass = 'grid grid-cols-1 ' + gap + ' ' + height;
@@ -2386,50 +2386,254 @@
             return chunks;
         }
 
-        // Paginador Inteligente que respeita tanto o tamanho total quanto o número de quebras de linha
-        function splitTextIntoPages(text, isA5, customLimitA5 = 920, customLimitA4 = 1650) {
+        // --- Paginação de texto: fonte 12pt, medição real da página e limite de caracteres como reserva ---
+        function isHeadingParagraph(p) {
+            const trimmed = (p || '').trim();
+            return trimmed.endsWith(':') && trimmed.length < 68;
+        }
+
+        function splitIntoSentences(text) {
+            const parts = (text || '').match(/[^.!?]+[.!?]+["'”’)]?\s*/g);
+            if (!parts) return [(text || '').trim()].filter(Boolean);
+            const sentences = parts.map(s => s.trim()).filter(Boolean);
+            const joined = sentences.join(' ');
+            const rest = (text || '').trim().slice(joined.length).trim();
+            // Se a regex não cobriu o final (sem pontuação), anexa o restante
+            if (rest && !joined.endsWith(rest)) sentences.push(rest);
+            return sentences.length ? sentences : [(text || '').trim()].filter(Boolean);
+        }
+
+        // Paginador por caracteres (reserva quando não é possível medir a página renderizada).
+        // Limites calibrados para fonte 12pt: A5 comporta ~1.750 caracteres, A4 ~3.400.
+        function splitTextIntoPages(text, isA5, customLimitA5 = 1500, customLimitA4 = 2900) {
             if (!text || !text.trim()) return [];
             const maxEffectiveChars = isA5 ? customLimitA5 : customLimitA4;
-            const rawParagraphs = text.split(/\n+/);
+            const queue = text.split(/\n+/).map(p => p.trim()).filter(Boolean);
             const pages = [];
-            let currentText = '';
+            let current = [];
             let currentWeight = 0;
-
-            for (const p of rawParagraphs) {
-                const trimmed = p.trim();
-                if (!trimmed) continue;
-                // Cada quebra de parágrafo consome espaço vertical equivalente a ~55 caracteres
-                const pWeight = trimmed.length + 55;
-
-                if (currentWeight + pWeight > maxEffectiveChars && currentText.length > 0) {
-                    pages.push(currentText.trim());
-                    currentText = trimmed;
-                    currentWeight = pWeight;
-                } else {
-                    currentText = currentText ? currentText + '\n' + trimmed : trimmed;
-                    currentWeight += pWeight;
+            const finalize = () => {
+                if (current.length) pages.push(current.join('\n'));
+                current = [];
+                currentWeight = 0;
+            };
+            while (queue.length) {
+                const p = queue.shift();
+                const pWeight = p.length + 30;
+                // Parágrafo maior que a página: divide em frases (e palavras, se preciso)
+                if (pWeight > maxEffectiveChars) {
+                    const pieces = [];
+                    splitIntoSentences(p).forEach(sentence => {
+                        if (sentence.length + 30 <= maxEffectiveChars) { pieces.push(sentence); return; }
+                        let rest = sentence;
+                        while (rest.length + 30 > maxEffectiveChars) {
+                            let cut = rest.lastIndexOf(' ', maxEffectiveChars - 30);
+                            if (cut < 40) cut = maxEffectiveChars - 30;
+                            pieces.push(rest.slice(0, cut).trim());
+                            rest = rest.slice(cut).trim();
+                        }
+                        if (rest) pieces.push(rest);
+                    });
+                    // Reagrupa as peças em blocos que cabem na página, sem perder texto
+                    const blocks = [];
+                    let block = '';
+                    pieces.forEach(piece => {
+                        if (block && block.length + 1 + piece.length + 30 > maxEffectiveChars) {
+                            blocks.push(block);
+                            block = piece;
+                        } else {
+                            block = block ? block + ' ' + piece : piece;
+                        }
+                    });
+                    if (block) blocks.push(block);
+                    queue.splice(0, 0, ...blocks);
+                    continue;
                 }
+                // Título não fica órfão no fim da página
+                if (isHeadingParagraph(p) && queue.length && current.length) {
+                    const nextFirst = splitIntoSentences(queue[0])[0] || queue[0];
+                    if (currentWeight + pWeight + nextFirst.length + 30 > maxEffectiveChars) finalize();
+                }
+                if (currentWeight + pWeight > maxEffectiveChars && current.length) finalize();
+                current.push(p);
+                currentWeight += pWeight;
             }
-            if (currentText.trim().length > 0) {
-                pages.push(currentText.trim());
-            }
+            finalize();
             return pages;
         }
 
-        function formatParagraphsHtml(text, isA5) {
-            const textSizeClass = isA5 ? 'text-[8.8pt] leading-[1.48]' : 'text-[10.8pt] leading-[1.58]';
-            const headingSizeClass = isA5 ? 'text-[9.2pt] mt-2 mb-0.5' : 'text-[11.2pt] mt-3 mb-1';
+        const paginateCache = new Map();
+        function paginateText(text, isA5, opts) {
+            opts = opts || {};
+            const paragraphs = (text || '').split(/\n+/).map(p => p.trim()).filter(Boolean);
+            if (!paragraphs.length) return [];
+            const cacheKey = [isA5 ? 'A5' : 'A4', opts.title || '', opts.subtitle || '',
+                opts.firstPagePrefixHtml || '', opts.reservePx || 0, opts.extraSidePadPx || 0, text].join('|');
+            if (paginateCache.has(cacheKey)) return paginateCache.get(cacheKey);
+            let result = null;
+            try { result = measurePaginate(paragraphs, isA5, opts); } catch (e) { result = null; }
+            if (!result || !result.length) {
+                result = splitTextIntoPages(text, isA5, opts.limitA5 || 1500, opts.limitA4 || 2900);
+            }
+            if (paginateCache.size > 200) paginateCache.clear();
+            paginateCache.set(cacheKey, result);
+            return result;
+        }
 
-            return (text || '').split(/\n+/).filter(Boolean).map(p => {
-                const trimmed = p.trim();
-                if (trimmed.endsWith(':') && trimmed.length < 68) {
-                    return `<h4 class="ebook-title-font font-extrabold text-slate-900 ${headingSizeClass} uppercase tracking-wide" style="color: var(--c2);">${escapeHtml(trimmed)}</h4>`;
+        // Mede o texto numa página oculta idêntica à real e enche cada página até o limite,
+        // dividindo parágrafos longos entre páginas. Retorna null se não houver layout (ex.: testes).
+        function measurePaginate(paragraphs, isA5, opts) {
+            if (typeof document === 'undefined' || !document.body) return null;
+            const bodyPad = isA5 ? 'px-6 py-2' : 'px-12 py-4';
+            const wrap = document.createElement('div');
+            wrap.className = 'ebook-page ' + (isA5 ? 'size-A5' : 'size-A4');
+            wrap.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;margin:0;box-shadow:none;';
+            wrap.innerHTML = buildPageHeader(opts.title || 'TEXTO', opts.subtitle || '', isA5)
+                + '<div class="flex-1 ' + bodyPad + ' overflow-hidden" data-measure-body="1"></div>'
+                + buildPageFooter(1, isA5);
+            document.body.appendChild(wrap);
+            try {
+                const bodyEl = wrap.querySelector('[data-measure-body]');
+                if (!bodyEl || !bodyEl.clientHeight || bodyEl.clientWidth < 50) return null;
+                if (opts.extraSidePadPx) {
+                    const cs = getComputedStyle(bodyEl);
+                    bodyEl.style.paddingLeft = (parseFloat(cs.paddingLeft) + opts.extraSidePadPx) + 'px';
+                    bodyEl.style.paddingRight = (parseFloat(cs.paddingRight) + opts.extraSidePadPx) + 'px';
                 }
-                if (trimmed.startsWith('•') || trimmed.startsWith('-') || /^\d+\./.test(trimmed)) {
-                    return `<p class="mb-1 pl-2.5 text-justify ${textSizeClass} text-slate-700">${escapeHtml(trimmed)}</p>`;
+                const reserve = opts.reservePx || 0;
+                const fits = () => bodyEl.scrollHeight <= bodyEl.clientHeight - reserve + 1;
+                const pages = [];
+                let current = [];
+                let firstPage = true;
+                const setPrefix = () => {
+                    bodyEl.innerHTML = (firstPage && opts.firstPagePrefixHtml) ? opts.firstPagePrefixHtml : '';
+                };
+                const appendPara = (p) => {
+                    const tmp = document.createElement('div');
+                    tmp.innerHTML = formatSingleParagraphHtml(p, isA5);
+                    const el = tmp.firstElementChild;
+                    bodyEl.appendChild(el);
+                    return el;
+                };
+                const finalize = () => {
+                    if (current.length) pages.push(current.join('\n'));
+                    current = [];
+                    firstPage = false;
+                    setPrefix();
+                };
+                setPrefix();
+                const queue = paragraphs.slice();
+                let guard = 0;
+                while (queue.length) {
+                    if (++guard > 5000) return null;
+                    const p = queue.shift();
+                    // Título não fica órfão no fim da página: só fica se o começo do próximo parágrafo couber junto
+                    if (isHeadingParagraph(p) && queue.length && current.length) {
+                        const hEl = appendPara(p);
+                        const nextFirst = splitIntoSentences(queue[0])[0] || queue[0];
+                        const nEl = appendPara(nextFirst);
+                        const ok = fits();
+                        hEl.remove(); nEl.remove();
+                        if (!ok) finalize();
+                    }
+                    let el = appendPara(p);
+                    if (fits()) { current.push(p); continue; }
+                    el.remove();
+                    const sentences = splitIntoSentences(p);
+                    if (sentences.length > 1) {
+                        // Tenta preencher o resto da página com as primeiras frases do parágrafo
+                        let addedText = '';
+                        let addedCount = 0;
+                        let addedEl = null;
+                        for (let s = 0; s < sentences.length; s++) {
+                            const candidate = addedText ? addedText + ' ' + sentences[s] : sentences[s];
+                            if (addedEl) addedEl.remove();
+                            addedEl = appendPara(candidate);
+                            if (fits()) { addedText = candidate; addedCount++; }
+                            else { addedEl.remove(); addedEl = null; break; }
+                        }
+                        if (addedEl) addedEl.remove();
+                        const restText = sentences.slice(addedCount).join(' ');
+                        if (addedCount > 0 && restText && (addedText.length >= 80 || !current.length)) {
+                            current.push(addedText);
+                            finalize();
+                            queue.unshift(restText);
+                            continue;
+                        }
+                        if (current.length) { finalize(); queue.unshift(p); continue; }
+                        // Página vazia e nem a primeira frase coube: cai para divisão por palavras
+                        queue.unshift(p);
+                        const words = p.split(/\s+/);
+                        let wordText = '';
+                        let wordEl = null;
+                        let wordCount = 0;
+                        for (let w = 0; w < words.length; w++) {
+                            const candidate = wordText ? wordText + ' ' + words[w] : words[w];
+                            if (wordEl) wordEl.remove();
+                            wordEl = appendPara(candidate);
+                            if (fits()) { wordText = candidate; wordCount++; }
+                            else { wordEl.remove(); wordEl = null; break; }
+                        }
+                        if (wordEl) wordEl.remove();
+                        queue.shift();
+                        if (wordCount > 0 && wordCount < words.length) {
+                            current.push(wordText);
+                            finalize();
+                            queue.unshift(words.slice(wordCount).join(' '));
+                        } else {
+                            current.push(p);
+                            finalize();
+                        }
+                        continue;
+                    }
+                    // Frase única que não coube: vai para a próxima página (ou é forçada se a página está vazia)
+                    if (current.length) { finalize(); queue.unshift(p); continue; }
+                    const words = p.split(/\s+/);
+                    if (words.length > 8) {
+                        let wordText = '';
+                        let wordEl = null;
+                        let wordCount = 0;
+                        for (let w = 0; w < words.length; w++) {
+                            const candidate = wordText ? wordText + ' ' + words[w] : words[w];
+                            if (wordEl) wordEl.remove();
+                            wordEl = appendPara(candidate);
+                            if (fits()) { wordText = candidate; wordCount++; }
+                            else { wordEl.remove(); wordEl = null; break; }
+                        }
+                        if (wordEl) wordEl.remove();
+                        if (wordCount > 0 && wordCount < words.length) {
+                            current.push(wordText);
+                            finalize();
+                            queue.unshift(words.slice(wordCount).join(' '));
+                            continue;
+                        }
+                    }
+                    current.push(p);
+                    finalize();
                 }
-                return `<p class="mb-2 text-justify ${textSizeClass} text-slate-700 indent-5">${escapeHtml(trimmed)}</p>`;
-            }).join('');
+                if (current.length) pages.push(current.join('\n'));
+                return pages;
+            } finally {
+                wrap.remove();
+            }
+        }
+
+        function formatSingleParagraphHtml(p, isA5) {
+            const textSizeClass = 'text-[12pt] leading-[1.5]';
+            const headingSizeClass = isA5 ? 'text-[12pt] mt-3 mb-1' : 'text-[12pt] mt-4 mb-1.5';
+            const trimmed = (p || '').trim();
+            if (isHeadingParagraph(trimmed)) {
+                return `<h4 class="ebook-title-font font-extrabold text-slate-900 ${headingSizeClass} uppercase tracking-wide" style="color: var(--c2);">${escapeHtml(trimmed)}</h4>`;
+            }
+            if (trimmed.startsWith('•') || trimmed.startsWith('-') || /^\d+\./.test(trimmed)) {
+                return `<p class="mb-1 pl-2.5 text-justify ${textSizeClass} text-slate-700">${escapeHtml(trimmed)}</p>`;
+            }
+            return `<p class="mb-2 text-justify ${textSizeClass} text-slate-700 indent-5">${escapeHtml(trimmed)}</p>`;
+        }
+
+        function formatParagraphsHtml(text, isA5) {
+            return (text || '').split(/\n+/).filter(Boolean)
+                .map(p => formatSingleParagraphHtml(p, isA5)).join('');
         }
 
         /* --- Construtores de Cabeçalho Multi-Estética --- */
@@ -2511,6 +2715,10 @@
             `;
         }
 
+        function buildReportMetaHtml(metaHeader, isA5) {
+            return `<div class="bg-slate-50 border-l-4 ${isA5 ? 'p-2 mb-2 text-[7.2pt]' : 'p-3 mb-3.5 text-[9pt]'} rounded-r-xl leading-snug text-slate-700 font-medium space-y-0.5" style="border-color: var(--c2);">${metaHeader.split('\n').map(l => `<div>${escapeHtml(l)}</div>`).join('')}</div>`;
+        }
+
         /* --- Construtor de Rodapé Institucional Adaptativo (A5 e A4) --- */
         function buildPageFooter(pageNum, isA5 = true) {
             const m = projectState.meta;
@@ -2586,11 +2794,9 @@
             initialKeys.forEach(key => {
                 const schema = TEXT_SECTIONS_SCHEMA.find(s => s.key === key);
                 const text = projectState.sections[key];
-                const chunks = splitTextIntoPages(text, isA5, 880, 1600);
+                const chunks = paginateText(text, isA5, { title: schema.title });
                 if (chunks.length > 0) {
-                    if (['resumo', 'introducao', 'justificativa', 'fundamentacao', 'metodologia'].includes(key)) {
-                        tocEntries.push({ label: schema.title, page: pages.length + 1 });
-                    }
+                    tocEntries.push({ label: schema.title, page: pages.length + 1 });
                     chunks.forEach((chunk, idx) => {
                         pages.push({
                             type: 'textSection',
@@ -2605,7 +2811,7 @@
             // 5. CRONOGRAMA
             if (projectState.schedule && projectState.schedule.length > 0) {
                 tocEntries.push({ label: 'CRONOGRAMA DE EXECUÇÃO', page: pages.length + 1 });
-                const schedChunks = chunkArray(projectState.schedule, isA5 ? 4 : 6);
+                const schedChunks = chunkArray(projectState.schedule, isA5 ? 6 : 8);
                 schedChunks.forEach(chunk => {
                     pages.push({ type: 'schedule', rows: chunk });
                 });
@@ -2618,7 +2824,7 @@
 
                 projectState.lessonPlans.forEach(plan => {
                     const combinedText = `UNIDADE TEMÁTICA:\n${plan.titulo}\n\nOBJETIVOS:\n${plan.objetivos}\n\nCONTEÚDO PROGRAMÁTICO:\n${plan.conteudo}\n\nPROCEDIMENTOS METODOLÓGICOS:\n${plan.metodologia}\n\nAVALIAÇÃO:\n${plan.avaliacao}`;
-                    const chunks = splitTextIntoPages(combinedText, isA5, 840, 1520);
+                    const chunks = paginateText(combinedText, isA5, { title: `PLANO DE AULA ${plan.aula}`, subtitle: plan.modulo });
                     chunks.forEach(chunk => {
                         pages.push({
                             type: 'lessonPlan',
@@ -2639,7 +2845,7 @@
                     const metaHeader = `Monitores: ${rep.monitores} | Apoio: ${rep.apoio}\nDocente: ${rep.professor} | Supervisor: ${rep.supervisor}\nCarga horária: ${rep.cargaHoraria} | Data: ${rep.data}`;
                     const bodyText = `OBJETIVO GERAL DA AULA:\n${rep.objetivo}\n\nALINHAMENTO DOCENTE:\n${rep.alinhamento}\n\nPLANEJAMENTO E EXECUÇÃO:\n${rep.planejamento}\n\nDIFICULDADES ENCONTRADAS:\n${rep.dificuldades}\n\nLIÇÕES APRENDIDAS:\n${rep.licoes}\n\nFEEDBACK DOS ALUNOS:\n${rep.feedback}\n\nSUGESTÕES DE MELHORIA:\n${rep.sugestoes}`;
                     
-                    const chunks = splitTextIntoPages(bodyText, isA5, 760, 1450);
+                    const chunks = paginateText(bodyText, isA5, { title: `RELATÓRIO DE AULA ${rep.aula}`, subtitle: rep.modulo, firstPagePrefixHtml: buildReportMetaHtml(metaHeader, isA5) });
                     chunks.forEach((chunk, cIdx) => {
                         pages.push({
                             type: 'report',
@@ -2667,7 +2873,7 @@
             }
 
             // 8. REFERÊNCIAS
-            const refChunks = splitTextIntoPages(projectState.sections.referencias, isA5, 850, 1550);
+            const refChunks = paginateText(projectState.sections.referencias, isA5, { title: 'REFERÊNCIAS', subtitle: projectState.meta.activity });
             if (refChunks.length > 0) {
                 tocEntries.push({ label: 'REFERÊNCIAS', page: pages.length + 1 });
                 refChunks.forEach(chunk => {
@@ -2681,7 +2887,7 @@
             }
 
             // 9. RELATÓRIO DE CONCLUSÃO
-            const concChunks = splitTextIntoPages(projectState.sections.conclusao, isA5, 850, 1550);
+            const concChunks = paginateText(projectState.sections.conclusao, isA5, { title: 'RELATÓRIO DE CONCLUSÃO', subtitle: projectState.meta.activity });
             if (concChunks.length > 0) {
                 tocEntries.push({ label: 'RELATÓRIO DE CONCLUSÃO', page: pages.length + 1 });
                 concChunks.forEach(chunk => {
@@ -2697,7 +2903,7 @@
             // 10. APROVADOS / NOTAS (Paginado para nunca cortar linhas)
             if (projectState.grades && projectState.grades.length > 0) {
                 tocEntries.push({ label: 'APROVADOS & CERTIFICAÇÃO', page: pages.length + 1 });
-                const rowsPerPage = isA5 ? 15 : 24;
+                const rowsPerPage = isA5 ? 24 : 36;
                 const gradeChunks = chunkArray(projectState.grades, rowsPerPage);
                 gradeChunks.forEach((chunk, cIdx) => {
                     pages.push({
@@ -2711,7 +2917,7 @@
             // 11. FREQUÊNCIAS E ATIVIDADES (Paginado para A5 e A4)
             if ((projectState.attendance && projectState.attendance.length > 0) || (projectState.activities && projectState.activities.length > 0)) {
                 tocEntries.push({ label: 'FREQUÊNCIAS & ATIVIDADES', page: pages.length + 1 });
-                const rowsPerPage = isA5 ? 15 : 24;
+                const rowsPerPage = isA5 ? 24 : 36;
 
                 if (projectState.attendance && projectState.attendance.length > 0) {
                     const attChunks = chunkArray(projectState.attendance, rowsPerPage);
@@ -2740,6 +2946,21 @@
             if (projectState.annexes && projectState.annexes.length > 0) {
                 tocEntries.push({ label: 'ANEXOS', page: pages.length + 1 });
                 projectState.annexes.forEach(an => {
+                    if (an.type !== 'image' && an.content && an.content.trim()) {
+                        const chunks = paginateText(an.content, isA5, {
+                            title: 'ANEXOS', subtitle: an.title || projectState.meta.activity,
+                            extraSidePadPx: isA5 ? 14 : 24, reservePx: isA5 ? 28 : 48
+                        });
+                        if (chunks.length > 0) {
+                            chunks.forEach((chunk, idx) => {
+                                pages.push({
+                                    type: 'annexPage', annex: an, content: chunk,
+                                    part: chunks.length > 1 ? `${idx + 1}/${chunks.length}` : ''
+                                });
+                            });
+                            return;
+                        }
+                    }
                     pages.push({ type: 'annexPage', annex: an });
                 });
             }
@@ -2943,7 +3164,7 @@
                             <div class="grid grid-cols-3 ${isA5 ? 'gap-3 py-2' : 'gap-6 py-4'} my-auto">
                                 ${projectState.team.map(member => `
                                     <div class="flex flex-col items-center text-center">
-                                        <div class="${isA5 ? 'w-16 h-16 p-0.5 mb-1.5' : 'w-24 h-24 p-1 mb-2'} rounded-full shadow-md" style="background: var(--spectrum-grad);">
+                                        <div class="${isA5 ? 'w-20 h-20 p-0.5 mb-1.5' : 'w-28 h-28 p-1 mb-2'} rounded-full shadow-md" style="background: var(--spectrum-grad);">
                                             <img src="${member.photo}" class="w-full h-full rounded-full border-2 border-white bg-white" style="${teamPhotoStyle(member)}">
                                         </div>
                                         <h4 class="ebook-title-font font-bold ${isA5 ? 'text-[7.5pt]' : 'text-xs'} text-slate-900 uppercase leading-tight">${escapeHtml(member.name)}</h4>
@@ -3053,11 +3274,7 @@
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
                         ${buildPageHeader(`RELATÓRIO DE AULA ${pageObj.aula}`, pageObj.modulo, isA5)}
                         <div class="flex-1 ${bodyPad} overflow-hidden">
-                            ${pageObj.metaHeader ? `
-                                <div class="bg-slate-50 border-l-4 ${isA5 ? 'p-2 mb-2 text-[7.2pt]' : 'p-3 mb-3.5 text-[9pt]'} rounded-r-xl leading-snug text-slate-700 font-medium space-y-0.5" style="border-color: var(--c2);">
-                                    ${pageObj.metaHeader.split('\n').map(l => `<div>${escapeHtml(l)}</div>`).join('')}
-                                </div>
-                            ` : ''}
+                            ${pageObj.metaHeader ? buildReportMetaHtml(pageObj.metaHeader, isA5) : ''}
                             ${formatParagraphsHtml(pageObj.content, isA5)}
                         </div>
                         ${buildPageFooter(pageNum, isA5)}
@@ -3156,7 +3373,7 @@
                                     </thead>
                                     <tbody>
                                         ${pageObj.rows.map((a, i) => {
-                                            const arr = Array.from({length: 12}, (_, k) => ((a.aulas || [])[k] || 'P').toUpperCase());
+                                            const arr = Array.from({length: 12}, (_, k) => ((a.aulas || [])[k] || '').toUpperCase());
                                             const pres = arr.filter(x => x === 'P').length;
                                             const perc = Math.round((pres / 12) * 100);
                                             const aprov = (pres / 12) >= 0.75;
@@ -3205,7 +3422,7 @@
                                     </thead>
                                     <tbody>
                                         ${pageObj.rows.map((ac, i) => {
-                                            const arr = Array.from({length: 12}, (_, k) => ((ac.aulas || [])[k] || 'S').toUpperCase());
+                                            const arr = Array.from({length: 12}, (_, k) => ((ac.aulas || [])[k] || '').toUpperCase());
                                             const fez = arr.filter(x => x === 'S').length;
                                             const perc = Math.round((fez / 12) * 100);
                                             const aprov = (fez / 12) >= 0.75;
@@ -3251,15 +3468,15 @@
                     : (isA5 ? 'h-[135mm]' : 'h-[195mm]') + ' flex items-center justify-center border border-slate-200 rounded-xl overflow-hidden bg-slate-50';
                 return `
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
-                        ${buildPageHeader('ANEXOS', an.title || m.activity, isA5)}
+                        ${buildPageHeader('ANEXOS', (an.title || m.activity) + (pageObj.part ? ` • Parte ${pageObj.part}` : ''), isA5)}
                         <div class="flex-1 ${bodyPad} flex flex-col justify-center overflow-hidden">
                             ${an.type === 'image' ? `
                                 <div class="${annexBoxClass}">
                                     <img src="${an.image}" class="w-full h-full" style="${photoImgStyle(an)}">
                                 </div>
                             ` : `
-                                <div class="bg-slate-50 border border-slate-200 rounded-xl ${isA5 ? 'p-3.5' : 'p-6'} h-full overflow-hidden">
-                                    ${formatParagraphsHtml(an.content, isA5)}
+                                <div class="bg-slate-50 border border-slate-200 rounded-xl ${isA5 ? 'p-3.5' : 'p-6'} overflow-hidden">
+                                    ${formatParagraphsHtml(pageObj.content || an.content, isA5)}
                                 </div>
                             `}
                         </div>
