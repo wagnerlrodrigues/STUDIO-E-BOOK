@@ -2307,6 +2307,7 @@
 
         function importScheduleCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
@@ -2324,6 +2325,7 @@
 
         function importLessonPlansCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
@@ -2341,6 +2343,7 @@
 
         function importReportsCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
@@ -2358,6 +2361,7 @@
 
         function importGradesCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
@@ -2375,6 +2379,7 @@
 
         function importAttendanceCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
@@ -2392,6 +2397,7 @@
 
         function importActivitiesCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
