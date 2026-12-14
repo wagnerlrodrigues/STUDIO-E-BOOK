@@ -2229,93 +2229,186 @@
         /* ==========================================================================
            5. IMPORTAÇÃO E EXPORTAÇÃO DE PLANILHAS CSV E BACKUP JSON
            ========================================================================== */
+        // Parser CSV completo: campos entre aspas podem conter o delimitador,
+        // quebras de linha e aspas escapadas como "".
         function parseCsvText(text) {
-            const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-            if (lines.length === 0) return [];
-            const delimiter = lines[0].includes(';') ? ';' : ',';
-            return lines.map(line => {
-                const result = [];
-                let current = '';
-                let inQuotes = false;
-                for (let i = 0; i < line.length; i++) {
-                    const ch = line[i];
-                    if (ch === '"') inQuotes = !inQuotes;
-                    else if (ch === delimiter && !inQuotes) { result.push(current.trim()); current = ''; }
-                    else current += ch;
+            const clean = String(text || '').replace(/^\uFEFF/, '');
+            const firstLine = clean.split(/\r?\n/)[0] || '';
+            const delimiter = firstLine.includes(';') ? ';' : ',';
+            const rows = [];
+            let row = [];
+            let current = '';
+            let inQuotes = false;
+            let quoted = false;
+            const pushField = () => { row.push(quoted ? current : current.trim()); current = ''; quoted = false; };
+            const pushRow = () => { pushField(); if (row.some(c => c.trim().length > 0)) rows.push(row); row = []; };
+            for (let i = 0; i < clean.length; i++) {
+                const ch = clean[i];
+                if (inQuotes) {
+                    if (ch === '"') {
+                        if (clean[i + 1] === '"') { current += '"'; i++; }
+                        else inQuotes = false;
+                    } else current += ch;
+                } else if (ch === '"' && current.trim() === '') {
+                    inQuotes = true;
+                    quoted = true;
+                    current = '';
+                } else if (ch === delimiter) {
+                    pushField();
+                } else if (ch === '\n' || ch === '\r') {
+                    if (ch === '\r' && clean[i + 1] === '\n') i++;
+                    pushRow();
+                } else current += ch;
+            }
+            if (current.length > 0 || row.length > 0) pushRow();
+            return rows;
+        }
+
+        // Quando o texto dos campos contém ';' sem aspas (listas dentro de objetivos,
+        // conteúdo etc.), a linha chega com colunas a mais. Reagrupa: os campos de texto
+        // terminam no trecho que fecha com ponto final; o último campo fica com o restante.
+        function regroupTextRow(row, headCount, textFieldCount) {
+            const expected = headCount + textFieldCount;
+            if (row.length <= expected) return { row, regrouped: false };
+            const head = row.slice(0, headCount);
+            const segments = row.slice(headCount);
+            const fields = [];
+            let idx = 0;
+            for (let f = 0; f < textFieldCount - 1; f++) {
+                const parts = [];
+                while (idx < segments.length) {
+                    const seg = segments[idx++];
+                    parts.push(seg);
+                    if (/[.!?]["'”’)]?$/.test(seg.trim())) break;
+                    // Sem ponto final à vista: não consome o resto da linha
+                    if (!segments.slice(idx).some(s => /[.!?]["'”’)]?$/.test(s.trim()))) break;
                 }
-                result.push(current.trim());
-                return result;
-            });
+                fields.push(parts.join('; '));
+            }
+            fields.push(segments.slice(idx).join('; '));
+            return { row: head.concat(fields), regrouped: true };
+        }
+
+        // Colunas a mais num campo de texto do meio (ex.: título do cronograma com ';')
+        function mergeMiddleRow(row, headCount, tailCount, delimiter) {
+            const expected = headCount + 1 + tailCount;
+            if (row.length <= expected) return { row, regrouped: false };
+            const head = row.slice(0, headCount);
+            const tail = tailCount > 0 ? row.slice(row.length - tailCount) : [];
+            const middle = row.slice(headCount, row.length - tailCount).join(delimiter || '; ');
+            return { row: head.concat([middle], tail), regrouped: true };
+        }
+
+        function csvImportToast(label, total, regroupedCount) {
+            showToast(regroupedCount > 0
+                ? `${label} (${total} registros; ${regroupedCount} linha(s) com ";" dentro do texto foram reagrupadas)`
+                : `${label} (${total} registros)`);
         }
 
         function importScheduleCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.schedule && projectState.schedule.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODO o cronograma atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.schedule = rows.slice(1).map(r => ({ modulo: r[0]||'', periodo: r[1]||'', ministrantes: r[2]||'', horario: r[3]||'', titulo: r[4]||'', cargaHoraria: r[5]||'' }));
-                renderScheduleEditor(); saveToStorage(); renderEbookPreview(); showToast('Cronograma CSV importado!');
+                let regrouped = 0;
+                projectState.schedule = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = mergeMiddleRow(raw, 4, 1);
+                    if (was) regrouped++;
+                    return { modulo: r[0]||'', periodo: r[1]||'', ministrantes: r[2]||'', horario: r[3]||'', titulo: r[4]||'', cargaHoraria: r[5]||'' };
+                });
+                renderScheduleEditor(); saveToStorage(); renderEbookPreview(); csvImportToast('Cronograma CSV importado!', projectState.schedule.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
 
         function importLessonPlansCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.lessonPlans && projectState.lessonPlans.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODOS os planos de aula atuais. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.lessonPlans = rows.slice(1).map(r => ({ aula: r[0]||'01', modulo: r[1]||'MÓDULO I', titulo: r[2]||'', objetivos: (r[3]||'').replace(/\\n/g, '\n'), conteudo: (r[4]||'').replace(/\\n/g, '\n'), metodologia: (r[5]||'').replace(/\\n/g, '\n'), avaliacao: (r[6]||'').replace(/\\n/g, '\n') }));
-                renderLessonPlansEditor(); saveToStorage(); renderEbookPreview(); showToast('Planos de Aula importados!');
+                let regrouped = 0;
+                projectState.lessonPlans = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = regroupTextRow(raw, 3, 4);
+                    if (was) regrouped++;
+                    return { aula: r[0]||'01', modulo: r[1]||'MÓDULO I', titulo: r[2]||'', objetivos: (r[3]||'').replace(/\\n/g, '\n'), conteudo: (r[4]||'').replace(/\\n/g, '\n'), metodologia: (r[5]||'').replace(/\\n/g, '\n'), avaliacao: (r[6]||'').replace(/\\n/g, '\n') };
+                });
+                renderLessonPlansEditor(); saveToStorage(); renderEbookPreview(); csvImportToast('Planos de Aula importados!', projectState.lessonPlans.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
 
         function importReportsCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.reports && projectState.reports.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODOS os relatórios atuais. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.reports = rows.slice(1).map(r => ({ aula: r[0]||'01', modulo: r[1]||'MÓDULO I', monitores: r[2]||'', apoio: r[3]||'', professor: r[4]||'', supervisor: r[5]||'', cargaHoraria: r[6]||'2 horas', data: r[7]||'', objetivo: r[8]||'', alinhamento: r[9]||'', planejamento: r[10]||'', dificuldades: r[11]||'', licoes: r[12]||'', feedback: r[13]||'', sugestoes: r[14]||'', photos: [] }));
-                renderReportsEditor(); saveToStorage(); renderEbookPreview(); showToast('Relatórios CSV importados!');
+                let regrouped = 0;
+                projectState.reports = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = regroupTextRow(raw, 8, 7);
+                    if (was) regrouped++;
+                    return { aula: r[0]||'01', modulo: r[1]||'MÓDULO I', monitores: r[2]||'', apoio: r[3]||'', professor: r[4]||'', supervisor: r[5]||'', cargaHoraria: r[6]||'2 horas', data: r[7]||'', objetivo: r[8]||'', alinhamento: r[9]||'', planejamento: r[10]||'', dificuldades: r[11]||'', licoes: r[12]||'', feedback: r[13]||'', sugestoes: r[14]||'', photos: [] };
+                });
+                renderReportsEditor(); saveToStorage(); renderEbookPreview(); csvImportToast('Relatórios CSV importados!', projectState.reports.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
 
         function importGradesCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.grades && projectState.grades.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de notas atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.grades = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', nota1: parseFloat((r[2]||'0').replace(',', '.'))||0, nota2: parseFloat((r[3]||'0').replace(',', '.'))||0 }));
-                renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Notas CSV importadas!');
+                let regrouped = 0;
+                projectState.grades = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = mergeMiddleRow(raw, 0, 3);
+                    if (was) regrouped++;
+                    return { nome: r[0]||'', nascimento: r[1]||'', nota1: parseFloat((r[2]||'0').replace(',', '.'))||0, nota2: parseFloat((r[3]||'0').replace(',', '.'))||0 };
+                });
+                renderTablesEditors(); saveToStorage(); renderEbookPreview(); csvImportToast('Notas CSV importadas!', projectState.grades.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
 
         function importAttendanceCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.attendance && projectState.attendance.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de frequência atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.attendance = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) }));
-                renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Frequência CSV importada!');
+                let regrouped = 0;
+                projectState.attendance = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = mergeMiddleRow(raw, 0, 13);
+                    if (was) regrouped++;
+                    return { nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) };
+                });
+                renderTablesEditors(); saveToStorage(); renderEbookPreview(); csvImportToast('Frequência CSV importada!', projectState.attendance.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
 
         function importActivitiesCsv(event) {
             const file = event.target.files[0]; if (!file) return;
+            event.target.value = '';
             const reader = new FileReader();
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.activities && projectState.activities.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de atividades atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.activities = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) }));
-                renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Atividades CSV importadas!');
+                let regrouped = 0;
+                projectState.activities = rows.slice(1).map(raw => {
+                    const { row: r, regrouped: was } = mergeMiddleRow(raw, 0, 13);
+                    if (was) regrouped++;
+                    return { nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) };
+                });
+                renderTablesEditors(); saveToStorage(); renderEbookPreview(); csvImportToast('Atividades CSV importadas!', projectState.activities.length, regrouped);
             };
             reader.readAsText(file, 'UTF-8');
         }
@@ -2326,7 +2419,7 @@
         function downloadCsvTemplate(type) {
             let content = '';
             if (type === 'cronograma') content = 'modulo;periodo;ministrantes;horario;titulo;cargaHoraria\nMÓDULO 1;08/04 a 22/04;Maria Aparecida e Vanderlea;13:20;Fundamentos do Design Visual;6h';
-            else if (type === 'planos') content = 'aula;modulo;titulo;objetivos;conteudo;metodologia;avaliacao\n01;MÓDULO I;Introdução ao Design;Compreender contraste e alinhamento;Princípios visuais;Aula prática com slides;Participação na oficina';
+            else if (type === 'planos') content = 'aula;modulo;titulo;objetivos;conteudo;metodologia;avaliacao\n01;MÓDULO I;Introdução ao Design;"Compreender contraste; aplicar alinhamento.";"Princípios visuais; hierarquia.";"Aula prática com slides; oficina guiada.";Participação na oficina';
             else if (type === 'relatorios') content = 'aula;modulo;monitores;apoio;professor;supervisor;cargaHoraria;data;objetivo;alinhamento;planejamento;dificuldades;licoes;feedback;sugestoes\n01;MÓDULO I;Maria Aparecida;Vanderlea;Leonia Costa;Eltoni Guimarães;2 horas;08/04/2026;Apresentar o LabMídia;Alinhado à docência;Acolhida e prática;Controle do tempo;Dinâmica visual;Ótima recepção;Mais tempo de laboratório';
             else if (type === 'notas') content = 'nome;nascimento;nota1;nota2\nANGELO MAURICIO DA SILVA AGUIAR;24/05/2010;9.5;10.0\nDÁFNE MARIA PEREIRA DA PAZ;18/11/2010;9.0;10.0';
             else if (type === 'frequencia') content = 'nome;nascimento;a1;a2;a3;a4;a5;a6;a7;a8;a9;a10;a11;a12\nANGELO MAURICIO DA SILVA AGUIAR;24/05/2010;P;P;P;P;P;P;P;P;P;P;P;P';
