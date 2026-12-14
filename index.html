@@ -1269,6 +1269,9 @@
             populateAllEditors();
             renderEbookPreview();
             updateStorageMeter();
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(() => { paginateCache.clear(); renderEbookPreview(); });
+            }
         };
 
         const STORAGE_QUOTA_BYTES = 5 * 1024 * 1024; // limite aproximado do localStorage por origem
@@ -2150,7 +2153,7 @@
         function removeGradeRow(idx) { if (!confirmDestructive('Remover este aluno da tabela de notas?')) return; projectState.grades.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
 
         function updateAttendanceRow(idx, field, val) {
-            if (field === 'aulas') projectState.attendance[idx].aulas = val.split(',').map(s => s.trim().toUpperCase() || 'P').slice(0, 12);
+            if (field === 'aulas') projectState.attendance[idx].aulas = val.split(',').map(s => s.trim().toUpperCase()).slice(0, 12);
             else projectState.attendance[idx][field] = val;
             saveToStorage(); renderEbookPreview();
         }
@@ -2158,7 +2161,7 @@
         function removeAttendanceRow(idx) { if (!confirmDestructive('Remover este aluno da tabela de frequência?')) return; projectState.attendance.splice(idx, 1); renderTablesEditors(); saveToStorage(); renderEbookPreview(); }
 
         function updateActivityRow(idx, field, val) {
-            if (field === 'aulas') projectState.activities[idx].aulas = val.split(',').map(s => s.trim().toUpperCase() || 'S').slice(0, 12);
+            if (field === 'aulas') projectState.activities[idx].aulas = val.split(',').map(s => s.trim().toUpperCase()).slice(0, 12);
             else projectState.activities[idx][field] = val;
             saveToStorage(); renderEbookPreview();
         }
@@ -2284,7 +2287,7 @@
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.attendance && projectState.attendance.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de frequência atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.attendance = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'P').toUpperCase()) }));
+                projectState.attendance = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) }));
                 renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Frequência CSV importada!');
             };
             reader.readAsText(file, 'UTF-8');
@@ -2296,7 +2299,7 @@
             reader.onload = e => {
                 const rows = parseCsvText(e.target.result); if (rows.length < 2) return;
                 if (projectState.activities && projectState.activities.length > 0 && !confirmWithBackup('Importar este CSV vai substituir TODA a tabela de atividades atual. Um backup automático será feito antes.', 'importação de CSV')) return;
-                projectState.activities = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'S').toUpperCase()) }));
+                projectState.activities = rows.slice(1).map(r => ({ nome: r[0]||'', nascimento: r[1]||'', aulas: r.slice(2, 14).map(x => (x||'').toUpperCase()) }));
                 renderTablesEditors(); saveToStorage(); renderEbookPreview(); showToast('Atividades CSV importadas!');
             };
             reader.readAsText(file, 'UTF-8');
@@ -2500,8 +2503,15 @@
                     bodyEl.style.paddingLeft = (parseFloat(cs.paddingLeft) + opts.extraSidePadPx) + 'px';
                     bodyEl.style.paddingRight = (parseFloat(cs.paddingRight) + opts.extraSidePadPx) + 'px';
                 }
-                const reserve = opts.reservePx || 0;
-                const fits = () => bodyEl.scrollHeight <= bodyEl.clientHeight - reserve + 1;
+                const reserve = (opts.reservePx || 0) + 14; // margem de segurança de meia linha
+                const fits = () => {
+                    const bodyTop = bodyEl.getBoundingClientRect().top;
+                    let bottom = 0;
+                    for (const child of bodyEl.children) {
+                        bottom = Math.max(bottom, child.getBoundingClientRect().bottom - bodyTop);
+                    }
+                    return bottom <= bodyEl.clientHeight - reserve + 1;
+                };
                 const pages = [];
                 let current = [];
                 let firstPage = true;
@@ -2656,7 +2666,7 @@
                                 <div>
                                     <div class="flex items-center gap-1.5">
                                         <span class="text-[7pt] font-extrabold uppercase tracking-widest px-2 py-0.5 rounded-full text-white" style="background: var(--c2);">${escapeHtml(fullProjectName)}</span>
-                                        ${subtitle ? `<span class="text-[7.5pt] font-bold text-slate-500 uppercase tracking-wider">• ${escapeHtml(subtitle)}</span>` : ''}
+                                        ${subtitle ? `<span class="text-[7.5pt] font-bold text-slate-500 uppercase tracking-wider truncate ${isA5 ? 'max-w-[58mm]' : 'max-w-[95mm]'}">• ${escapeHtml(subtitle)}</span>` : ''}
                                     </div>
                                     <h2 class="ebook-title-font font-black ${isA5 ? 'text-sm' : 'text-xl'} text-slate-900 uppercase tracking-tight mt-0.5 leading-tight">${escapeHtml(title)}</h2>
                                 </div>
@@ -2903,7 +2913,7 @@
             // 10. APROVADOS / NOTAS (Paginado para nunca cortar linhas)
             if (projectState.grades && projectState.grades.length > 0) {
                 tocEntries.push({ label: 'APROVADOS & CERTIFICAÇÃO', page: pages.length + 1 });
-                const rowsPerPage = isA5 ? 24 : 36;
+                const rowsPerPage = isA5 ? 20 : 30;
                 const gradeChunks = chunkArray(projectState.grades, rowsPerPage);
                 gradeChunks.forEach((chunk, cIdx) => {
                     pages.push({
@@ -2917,7 +2927,7 @@
             // 11. FREQUÊNCIAS E ATIVIDADES (Paginado para A5 e A4)
             if ((projectState.attendance && projectState.attendance.length > 0) || (projectState.activities && projectState.activities.length > 0)) {
                 tocEntries.push({ label: 'FREQUÊNCIAS & ATIVIDADES', page: pages.length + 1 });
-                const rowsPerPage = isA5 ? 24 : 36;
+                const rowsPerPage = isA5 ? 20 : 30;
 
                 if (projectState.attendance && projectState.attendance.length > 0) {
                     const attChunks = chunkArray(projectState.attendance, rowsPerPage);
@@ -3135,11 +3145,11 @@
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
                         ${buildPageHeader('ÍNDICE', 'SUMÁRIO DO E-BOOK', isA5)}
                         <div class="flex-1 ${bodyPad} flex flex-col justify-center overflow-hidden">
-                            <div class="${isA5 ? 'space-y-1.5' : 'space-y-2.5'} w-full">
+                            <div class="${isA5 ? 'space-y-1' : 'space-y-1.5'} w-full">
                                 ${tocEntries.map(item => `
-                                    <div onclick="jumpToPage(${item.page})" class="flex items-center justify-between ${isA5 ? 'px-3 py-1.5 rounded-lg' : 'px-4 py-2.5 rounded-xl'} bg-slate-50 hover:bg-cyan-50/50 border border-slate-200/90 cursor-pointer transition">
-                                        <span class="ebook-title-font font-bold ${isA5 ? 'text-[8pt]' : 'text-xs'} text-slate-800 uppercase tracking-wide">${escapeHtml(item.label)}</span>
-                                        <span class="${isA5 ? 'w-6 h-5 text-[7.5pt]' : 'w-8 h-6 text-xs'} rounded-md ebook-title-font font-extrabold text-white flex items-center justify-center shadow-sm" style="background: linear-gradient(135deg, var(--c2), var(--c3));">${item.page}</span>
+                                    <div onclick="jumpToPage(${item.page})" class="flex items-center justify-between ${isA5 ? 'px-3 py-0.5 rounded-lg' : 'px-4 py-1.5 rounded-xl'} bg-slate-50 hover:bg-cyan-50/50 border border-slate-200/90 cursor-pointer transition">
+                                        <span class="ebook-title-font font-bold ${isA5 ? 'text-[7.5pt]' : 'text-[10pt]'} text-slate-800 uppercase tracking-wide truncate">${escapeHtml(item.label)}</span>
+                                        <span class="${isA5 ? 'w-6 h-4 text-[7pt]' : 'w-8 h-6 text-xs'} rounded-md ebook-title-font font-extrabold text-white flex items-center justify-center shadow-sm shrink-0" style="background: linear-gradient(135deg, var(--c2), var(--c3));">${item.page}</span>
                                     </div>
                                 `).join('')}
                             </div>
@@ -3219,7 +3229,7 @@
                                 <div class="text-white text-center ebook-title-font font-extrabold ${isA5 ? 'py-1.5 text-[8pt]' : 'py-2.5 text-xs'} uppercase tracking-wider" style="background: linear-gradient(90deg, var(--c1), var(--c2), var(--c3));">
                                     CRONOGRAMA DE EXECUÇÃO DAS ATIVIDADES
                                 </div>
-                                <table class="w-full text-left border-collapse ${isA5 ? 'text-[7.2pt]' : 'text-xs'}">
+                                <table class="w-full text-left border-collapse ${isA5 ? 'text-[8.5pt]' : 'text-sm'}">
                                     <thead>
                                         <tr class="bg-slate-800 text-white ebook-title-font uppercase">
                                             <th class="p-2 border border-slate-700">Módulo</th>
@@ -3306,7 +3316,7 @@
                                 <div class="text-white text-center py-1 ebook-title-font font-bold ${isA5 ? 'text-[7pt]' : 'text-[9pt]'} uppercase tracking-wider" style="background: linear-gradient(90deg, var(--c1), var(--c2));">
                                     LISTAGEM DE NOTAS DE CERTIFICAÇÃO • ${escapeHtml(m.activity)}
                                 </div>
-                                <table class="w-full border-collapse ${isA5 ? 'text-[6.6pt]' : 'text-[8.5pt]'}">
+                                <table class="w-full border-collapse ${isA5 ? 'text-[7.5pt]' : 'text-[9.5pt]'}">
                                     <thead>
                                         <tr class="bg-slate-800 text-white">
                                             <th class="p-1 border border-slate-600 text-center w-6">Nº</th>
@@ -3329,7 +3339,7 @@
                                             return `
                                                 <tr class="${i % 2 === 0 ? 'bg-slate-50' : 'bg-white'}">
                                                     <td class="p-1 border border-slate-200 text-center font-bold">${pageObj.startIndex + i + 1}</td>
-                                                    <td class="p-1 border border-slate-200 font-semibold uppercase truncate max-w-[130px]">${escapeHtml(g.nome)}</td>
+                                                    <td class="p-1 border border-slate-200 font-semibold uppercase leading-tight max-w-[150px]">${escapeHtml(g.nome)}</td>
                                                     <td class="p-1 border border-slate-200 text-center">${escapeHtml(g.nascimento)}</td>
                                                     <td class="p-1 border border-slate-200 text-center">${n1.toFixed(1).replace('.', ',')}</td>
                                                     <td class="p-1 border border-slate-200 text-center">${n2.toFixed(1).replace('.', ',')}</td>
@@ -3360,7 +3370,7 @@
                                 <div class="text-white text-center py-1 ebook-title-font font-bold ${isA5 ? 'text-[6.8pt]' : 'text-[8.8pt]'} uppercase" style="background: linear-gradient(90deg, var(--c2), var(--c3));">
                                     REGISTRO DE FREQUÊNCIA NAS AULAS (01 A 12)
                                 </div>
-                                <table class="w-full border-collapse ${isA5 ? 'text-[5.8pt]' : 'text-[7.8pt]'}">
+                                <table class="w-full border-collapse ${isA5 ? 'text-[6.8pt]' : 'text-[8.8pt]'}">
                                     <thead>
                                         <tr class="bg-slate-800 text-white">
                                             <th class="p-0.5 border border-slate-600 text-center">Nº</th>
@@ -3380,7 +3390,7 @@
                                             return `
                                                 <tr class="${i % 2 === 0 ? 'bg-slate-50' : 'bg-white'}">
                                                     <td class="p-0.5 border border-slate-200 text-center font-bold">${pageObj.startIndex + i + 1}</td>
-                                                    <td class="p-0.5 border border-slate-200 font-semibold uppercase truncate ${isA5 ? 'max-w-[95px]' : 'max-w-[140px]'}">${escapeHtml(a.nome)}</td>
+                                                    <td class="p-0.5 border border-slate-200 font-semibold uppercase leading-tight ${isA5 ? 'max-w-[115px]' : 'max-w-[150px]'}">${escapeHtml(a.nome)}</td>
                                                     ${arr.map(st => `<td class="p-0.5 border border-slate-200 text-center font-bold ${st === 'P' ? 'text-emerald-700' : 'text-rose-600'}">${st}</td>`).join('')}
                                                     <td class="p-0.5 border border-slate-200 text-center font-bold">${pres}</td>
                                                     <td class="p-0.5 border border-slate-200 text-center">${perc}%</td>
@@ -3409,7 +3419,7 @@
                                 <div class="text-white text-center py-1 ebook-title-font font-bold ${isA5 ? 'text-[6.8pt]' : 'text-[8.8pt]'} uppercase" style="background: linear-gradient(90deg, var(--c3), var(--c4));">
                                     PARTICIPAÇÃO EM ATIVIDADES PRÁTICAS (01 A 12)
                                 </div>
-                                <table class="w-full border-collapse ${isA5 ? 'text-[5.8pt]' : 'text-[7.8pt]'}">
+                                <table class="w-full border-collapse ${isA5 ? 'text-[6.8pt]' : 'text-[8.8pt]'}">
                                     <thead>
                                         <tr class="bg-slate-800 text-white">
                                             <th class="p-0.5 border border-slate-600 text-center">Nº</th>
@@ -3429,7 +3439,7 @@
                                             return `
                                                 <tr class="${i % 2 === 0 ? 'bg-slate-50' : 'bg-white'}">
                                                     <td class="p-0.5 border border-slate-200 text-center font-bold">${pageObj.startIndex + i + 1}</td>
-                                                    <td class="p-0.5 border border-slate-200 font-semibold uppercase truncate ${isA5 ? 'max-w-[95px]' : 'max-w-[140px]'}">${escapeHtml(ac.nome)}</td>
+                                                    <td class="p-0.5 border border-slate-200 font-semibold uppercase leading-tight ${isA5 ? 'max-w-[115px]' : 'max-w-[150px]'}">${escapeHtml(ac.nome)}</td>
                                                     ${arr.map(st => `<td class="p-0.5 border border-slate-200 text-center font-bold ${st === 'S' ? 'text-emerald-700' : 'text-rose-600'}">${st}</td>`).join('')}
                                                     <td class="p-0.5 border border-slate-200 text-center font-bold">${fez}</td>
                                                     <td class="p-0.5 border border-slate-200 text-center">${perc}%</td>
