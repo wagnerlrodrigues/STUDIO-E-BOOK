@@ -981,6 +981,7 @@
         }
 
         function createClassroomPhotoSvg(label, c1 = '#06b6d4', c2 = '#d946ef') {
+            const safeLabel = String(label || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             return `data:image/svg+xml;utf8,` + encodeURIComponent(`
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">
                     <defs>
@@ -992,7 +993,7 @@
                     <rect width="600" height="400" fill="url(#bg)"/>
                     <rect x="36" y="32" width="528" height="240" rx="16" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.3)" stroke-width="2"/>
                     <rect x="140" y="62" width="320" height="150" rx="10" fill="#ffffff"/>
-                    <text x="300" y="130" text-anchor="middle" font-family="Montserrat, sans-serif" font-weight="800" font-size="19" fill="#0f172a">${label}</text>
+                    <text x="300" y="130" text-anchor="middle" font-family="Montserrat, sans-serif" font-weight="800" font-size="19" fill="#0f172a">${safeLabel}</text>
                     <text x="300" y="158" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#64748b">Registro Fotográfico da Ação Extensionista</text>
                     <circle cx="150" cy="330" r="30" fill="rgba(255,255,255,0.75)"/>
                     <circle cx="250" cy="338" r="30" fill="rgba(255,255,255,0.85)"/>
@@ -1388,11 +1389,25 @@
 
         // --- Ajuste de imagens (encaixe, posição e zoom) ---
         // Fotos antigas eram só a string da imagem; normalizePhoto aceita os dois formatos.
+        function repairSvgDataUrl(src) {
+            if (!src || typeof src !== 'string' || !src.startsWith('data:image/svg+xml')) return src;
+            try {
+                const comma = src.indexOf(',');
+                if (comma < 0) return src;
+                const decoded = decodeURIComponent(src.slice(comma + 1));
+                if (!/&(?!(amp|lt|gt|quot|apos|#\d+);)/.test(decoded)) return src;
+                const fixed = decoded.replace(/&(?!(amp|lt|gt|quot|apos|#\d+);)/g, '&amp;');
+                return src.slice(0, comma + 1) + encodeURIComponent(fixed);
+            } catch (e) { return src; }
+        }
         function normalizePhoto(photo) {
             if (!photo) return { src: '', fit: 'cover', posX: 50, posY: 50, zoom: 100 };
-            if (typeof photo === 'string') return { src: photo, fit: 'cover', posX: 50, posY: 50, zoom: 100 };
+            if (typeof photo === 'string') {
+                const isPlaceholder = photo.startsWith('data:image/svg+xml');
+                return { src: repairSvgDataUrl(photo), fit: isPlaceholder ? 'contain' : 'cover', posX: 50, posY: 50, zoom: 100 };
+            }
             return {
-                src: photo.src || photo.image || '',
+                src: repairSvgDataUrl(photo.src || photo.image || ''),
                 fit: photo.fit || 'cover',
                 posX: photo.posX == null ? 50 : photo.posX,
                 posY: photo.posY == null ? 50 : photo.posY,
@@ -2478,6 +2493,7 @@
             if (!result || !result.length) {
                 result = splitTextIntoPages(text, isA5, opts.limitA5 || 1500, opts.limitA4 || 2900);
             }
+            result = balanceLastChunk(result);
             if (paginateCache.size > 200) paginateCache.clear();
             paginateCache.set(cacheKey, result);
             return result;
@@ -2626,6 +2642,27 @@
             } finally {
                 wrap.remove();
             }
+        }
+
+        // Se a última página ficou quase vazia, move o último bloco (título + texto)
+        // da página anterior para ela, equilibrando a distribuição.
+        function balanceLastChunk(chunks) {
+            if (!chunks || chunks.length < 2) return chunks;
+            const result = chunks.slice();
+            let guard = 0;
+            while (result.length >= 2 && result[result.length - 1].length < 420 && guard++ < 4) {
+                const prevParas = result[result.length - 2].split('\n').filter(Boolean);
+                if (prevParas.length < 3) break;
+                // Último bloco: parágrafo final + título que o antecede, se houver
+                let take = 1;
+                if (prevParas.length >= 2 && isHeadingParagraph(prevParas[prevParas.length - 2])) take = 2;
+                const block = prevParas.slice(-take).join('\n');
+                if (result[result.length - 1].length + block.length > 950) break;
+                if (prevParas.slice(0, -take).join('\n').length < 500) break;
+                result[result.length - 2] = prevParas.slice(0, -take).join('\n');
+                result[result.length - 1] = block + '\n' + result[result.length - 1];
+            }
+            return result;
         }
 
         function formatSingleParagraphHtml(p, isA5) {
