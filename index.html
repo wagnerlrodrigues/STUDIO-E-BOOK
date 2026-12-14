@@ -523,7 +523,16 @@
                                 <input type="file" accept="image/*" multiple class="hidden" onchange="handleIntroPhotosUpload(event)">
                             </label>
                         </div>
-                        <div id="intro-photos-list" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
+                        <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                            <label class="text-xs font-bold text-slate-700">Fotos por página do mural</label>
+                            <select id="intro-photo-layout" onchange="updatePhotoLayout('introPhotoLayout', this.value)" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white">
+                                <option value="auto">Automático (até 4)</option>
+                                <option value="1">1 por página (preenche a página)</option>
+                                <option value="2">2 por página</option>
+                                <option value="4">4 por página</option>
+                            </select>
+                        </div>
+                        <div id="intro-photos-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
                     </div>
                 </div>
 
@@ -597,6 +606,15 @@
                         </div>
                     </div>
 
+                    <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                        <label class="text-xs font-bold text-slate-700">Fotos por página nos relatórios</label>
+                        <select id="report-photo-layout" onchange="updatePhotoLayout('reportPhotoLayout', this.value)" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white">
+                            <option value="auto">Automático (até 4)</option>
+                            <option value="1">1 por página (preenche a página)</option>
+                            <option value="2">2 por página</option>
+                            <option value="4">4 por página</option>
+                        </select>
+                    </div>
                     <div id="reports-list" class="space-y-3"></div>
                 </div>
 
@@ -1247,6 +1265,7 @@
             } else {
                 projectState = getLabMidiaProjectData();
             }
+            normalizeAllPhotos();
             populateAllEditors();
             renderEbookPreview();
             updateStorageMeter();
@@ -1362,6 +1381,124 @@
         function warnIfImageStillLarge(dataUrl, label) {
             const approxBytes = Math.round(dataUrl.length * 0.75);
             if (approxBytes > 1500 * 1024) showToast(label + ': imagem ainda grande (' + formatBytes(approxBytes) + '). Prefira fotos menores.');
+        }
+
+        // --- Ajuste de imagens (encaixe, posição e zoom) ---
+        // Fotos antigas eram só a string da imagem; normalizePhoto aceita os dois formatos.
+        function normalizePhoto(photo) {
+            if (!photo) return { src: '', fit: 'cover', posX: 50, posY: 50, zoom: 100 };
+            if (typeof photo === 'string') return { src: photo, fit: 'cover', posX: 50, posY: 50, zoom: 100 };
+            return {
+                src: photo.src || photo.image || '',
+                fit: photo.fit || 'cover',
+                posX: photo.posX == null ? 50 : photo.posX,
+                posY: photo.posY == null ? 50 : photo.posY,
+                zoom: photo.zoom || 100
+            };
+        }
+        function photoSrc(photo) { return normalizePhoto(photo).src; }
+        function photoImgStyle(photo) {
+            const p = normalizePhoto(photo);
+            const zoom = Math.max(100, Math.min(250, p.zoom || 100));
+            return 'object-fit:' + p.fit + ';object-position:' + p.posX + '% ' + p.posY + '%;transform:scale(' + (zoom / 100) + ');transform-origin:' + p.posX + '% ' + p.posY + '%;';
+        }
+        function teamPhotoStyle(member) {
+            const x = member.photoPosX == null ? 50 : member.photoPosX;
+            const y = member.photoPosY == null ? 50 : member.photoPosY;
+            const z = Math.max(100, Math.min(250, member.photoZoom || 100));
+            return 'object-fit:cover;object-position:' + x + '% ' + y + '%;transform:scale(' + (z / 100) + ');transform-origin:' + x + '% ' + y + '%;';
+        }
+        function normalizeAllPhotos() {
+            if (!projectState) return;
+            if (Array.isArray(projectState.introPhotos)) projectState.introPhotos = projectState.introPhotos.map(normalizePhoto);
+            if (Array.isArray(projectState.reports)) projectState.reports.forEach(rep => { if (Array.isArray(rep.photos)) rep.photos = rep.photos.map(normalizePhoto); });
+            if (Array.isArray(projectState.annexes)) projectState.annexes.forEach(an => {
+                if (an.type === 'image') {
+                    if (!an.fit) an.fit = 'contain';
+                    if (an.posX == null) an.posX = 50;
+                    if (an.posY == null) an.posY = 50;
+                    if (!an.zoom) an.zoom = 100;
+                    if (!an.size) an.size = 'normal';
+                }
+            });
+            if (!projectState.design) projectState.design = {};
+            if (!projectState.design.introPhotoLayout) projectState.design.introPhotoLayout = 'auto';
+            if (!projectState.design.reportPhotoLayout) projectState.design.reportPhotoLayout = 'auto';
+        }
+        function updatePhotoSetting(kind, idx, field, value, repIdx) {
+            let photo = null;
+            let imgId = '';
+            if (kind === 'intro') {
+                projectState.introPhotos[idx] = normalizePhoto(projectState.introPhotos[idx]);
+                photo = projectState.introPhotos[idx];
+                imgId = 'intro-photo-img-' + idx;
+            } else if (kind === 'report') {
+                const rep = projectState.reports[repIdx];
+                if (!rep) return;
+                rep.photos[idx] = normalizePhoto(rep.photos[idx]);
+                photo = rep.photos[idx];
+                imgId = 'report-photo-img-' + repIdx + '-' + idx;
+            } else if (kind === 'annex') {
+                photo = projectState.annexes[idx];
+                imgId = 'annex-photo-img-' + idx;
+            }
+            if (!photo) return;
+            photo[field] = value;
+            const img = document.getElementById(imgId);
+            if (img) img.style.cssText = photoImgStyle(photo);
+            saveToStorage();
+            renderEbookPreview();
+        }
+        function updateTeamPhotoSetting(idx, field, value) {
+            const member = projectState.team[idx];
+            if (!member) return;
+            member[field] = Number(value);
+            const img = document.getElementById('team-photo-img-' + idx);
+            if (img) img.style.cssText = teamPhotoStyle(member);
+            saveToStorage();
+            renderEbookPreview();
+        }
+        function updatePhotoLayout(kind, value) {
+            if (!projectState.design) projectState.design = {};
+            projectState.design[kind] = value;
+            saveToStorage();
+            renderEbookPreview();
+        }
+        function photoLayoutCount(layout) {
+            return layout === '1' ? 1 : layout === '2' ? 2 : 4;
+        }
+        function photoControlsHtml(kind, idx, photo, repIdx) {
+            const p = normalizePhoto(photo);
+            const repArg = repIdx == null ? 'null' : repIdx;
+            const sel = v => p.fit === v ? 'selected' : '';
+            return '<div class="p-2 space-y-1.5 bg-white">'
+                + '<label class="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-600">Ajuste'
+                + '<select onchange="updatePhotoSetting(\'' + kind + '\', ' + idx + ', \'fit\', this.value, ' + repArg + ')" class="text-[11px] border border-slate-300 rounded px-1.5 py-0.5 bg-white">'
+                + '<option value="cover" ' + sel('cover') + '>Preencher (corta as bordas)</option>'
+                + '<option value="contain" ' + sel('contain') + '>Mostrar inteira</option>'
+                + '</select></label>'
+                + '<label class="flex items-center gap-2 text-[10px] font-bold text-slate-600"><span class="w-16 shrink-0">Posição \u2194</span>'
+                + '<input type="range" min="0" max="100" value="' + p.posX + '" oninput="updatePhotoSetting(\'' + kind + '\', ' + idx + ', \'posX\', Number(this.value), ' + repArg + ')" class="flex-1"></label>'
+                + '<label class="flex items-center gap-2 text-[10px] font-bold text-slate-600"><span class="w-16 shrink-0">Posição \u2195</span>'
+                + '<input type="range" min="0" max="100" value="' + p.posY + '" oninput="updatePhotoSetting(\'' + kind + '\', ' + idx + ', \'posY\', Number(this.value), ' + repArg + ')" class="flex-1"></label>'
+                + '<label class="flex items-center gap-2 text-[10px] font-bold text-slate-600"><span class="w-16 shrink-0">Zoom</span>'
+                + '<input type="range" min="100" max="250" step="5" value="' + p.zoom + '" oninput="updatePhotoSetting(\'' + kind + '\', ' + idx + ', \'zoom\', Number(this.value), ' + repArg + ')" class="flex-1"></label>'
+                + '</div>';
+        }
+        function photoGridHtml(photos, layout, isA5) {
+            const list = photos || [];
+            const height = isA5 ? 'h-[135mm]' : 'h-[195mm]';
+            const gap = isA5 ? 'gap-2.5' : 'gap-4';
+            let gridClass = 'grid grid-cols-2 ' + gap + ' ' + height;
+            if (list.length === 1) gridClass = 'grid grid-cols-1 ' + gap + ' ' + height;
+            else if (layout === '2' && list.length === 2) gridClass = 'grid grid-cols-1 grid-rows-2 ' + gap + ' ' + height;
+            const cells = list.map((photo, i) => {
+                const span = (layout !== '2' && list.length === 3 && i === 0) ? 'col-span-2 ' : '';
+                return '<div class="' + span + 'rounded-xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">'
+                    + '<img src="' + photoSrc(photo) + '" class="w-full h-full" style="' + photoImgStyle(photo) + '">'
+                    + '</div>';
+            }).join('');
+            return '<div class="' + gridClass + '">' + cells + '</div>';
         }
 
         function showToast(msg) {
@@ -1490,6 +1627,7 @@
                 projectState = getClickSeguroProjectData();
                 showToast('Projeto Click@Seguro carregado!');
             }
+            normalizeAllPhotos();
             populateAllEditors();
             saveToStorage();
             renderEbookPreview();
@@ -1501,6 +1639,10 @@
         function populateAllEditors() {
             const d = projectState.design;
             const m = projectState.meta;
+            const introLayoutEl = document.getElementById('intro-photo-layout');
+            if (introLayoutEl) introLayoutEl.value = d.introPhotoLayout || 'auto';
+            const reportLayoutEl = document.getElementById('report-photo-layout');
+            if (reportLayoutEl) reportLayoutEl.value = d.reportPhotoLayout || 'auto';
 
             document.getElementById('style-cover').value = d.coverStyle || 'labmidia';
             document.getElementById('style-header').value = d.headerStyle || 'capsule';
@@ -1600,8 +1742,11 @@
         function renderTeamEditor() {
             const container = document.getElementById('team-members-list');
             container.innerHTML = (projectState.team || []).map((m, idx) => `
-                <div class="flex items-center gap-2.5 p-2 bg-slate-50 border border-slate-200 rounded-xl">
-                    <img src="${m.photo}" class="w-10 h-10 rounded-full object-cover border-2 border-cyan-500 shrink-0">
+                <div class="p-2 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div class="flex items-center gap-2.5">
+                    <div class="w-10 h-10 rounded-full overflow-hidden shrink-0 border-2 border-cyan-500">
+                    <img id="team-photo-img-${idx}" src="${m.photo}" class="w-full h-full" style="${teamPhotoStyle(m)}">
+                    </div>
                     <div class="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         <input type="text" value="${escapeHtml(m.name)}" oninput="updateTeamMember(${idx}, 'name', this.value)" class="px-2 py-1 text-xs border border-slate-300 rounded-lg" placeholder="Nome">
                         <input type="text" value="${escapeHtml(m.role)}" oninput="updateTeamMember(${idx}, 'role', this.value)" class="px-2 py-1 text-xs border border-slate-300 rounded-lg" placeholder="Papel / Função">
@@ -1613,6 +1758,18 @@
                     <button onclick="removeTeamMember(${idx})" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg">
                         <i class="ph-bold ph-trash"></i>
                     </button>
+                  </div>
+                  <div class="flex items-center gap-3 pl-12">
+                    <label class="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">Posição \u2194
+                        <input type="range" min="0" max="100" value="${m.photoPosX == null ? 50 : m.photoPosX}" oninput="updateTeamPhotoSetting(${idx}, 'photoPosX', this.value)" class="w-20">
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">Posição \u2195
+                        <input type="range" min="0" max="100" value="${m.photoPosY == null ? 50 : m.photoPosY}" oninput="updateTeamPhotoSetting(${idx}, 'photoPosY', this.value)" class="w-20">
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">Zoom
+                        <input type="range" min="100" max="250" step="5" value="${m.photoZoom || 100}" oninput="updateTeamPhotoSetting(${idx}, 'photoZoom', this.value)" class="w-20">
+                    </label>
+                  </div>
                 </div>
             `).join('');
         }
@@ -1651,12 +1808,15 @@
 
         function renderIntroPhotosEditor() {
             const container = document.getElementById('intro-photos-list');
-            container.innerHTML = (projectState.introPhotos || []).map((src, idx) => `
-                <div class="relative rounded-lg overflow-hidden border border-slate-200 aspect-video bg-slate-100">
-                    <img src="${src}" class="w-full h-full object-cover">
-                    <button onclick="removeIntroPhoto(${idx})" class="absolute top-1 right-1 bg-rose-600 text-white p-1 rounded text-xs">
-                        <i class="ph-bold ph-trash"></i>
-                    </button>
+            container.innerHTML = (projectState.introPhotos || []).map((photo, idx) => `
+                <div class="rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                    <div class="relative aspect-video overflow-hidden">
+                        <img id="intro-photo-img-${idx}" src="${photoSrc(photo)}" class="w-full h-full" style="${photoImgStyle(photo)}">
+                        <button onclick="removeIntroPhoto(${idx})" class="absolute top-1 right-1 bg-rose-600 text-white p-1 rounded text-xs">
+                            <i class="ph-bold ph-trash"></i>
+                        </button>
+                    </div>
+                    ${photoControlsHtml('intro', idx, photo, null)}
                 </div>
             `).join('');
         }
@@ -1664,7 +1824,7 @@
             Array.from(event.target.files).forEach(file => {
                 if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
                 compressImageFile(file).then(dataUrl => {
-                    projectState.introPhotos.push(dataUrl);
+                    projectState.introPhotos.push({ src: dataUrl, fit: 'cover', posX: 50, posY: 50, zoom: 100 });
                     renderIntroPhotosEditor();
                     saveToStorage();
                     renderEbookPreview();
@@ -1891,13 +2051,16 @@
                                     <input type="file" accept="image/*" multiple class="hidden" onchange="uploadReportPhotos(event, ${idx})">
                                 </label>
                             </div>
-                            <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 ${(rep.photos || []).map((p, pIdx) => `
-                                    <div class="relative rounded-lg overflow-hidden border border-slate-200 aspect-video bg-slate-100">
-                                        <img src="${p}" class="w-full h-full object-cover">
-                                        <button type="button" onclick="removeReportPhoto(${idx}, ${pIdx})" class="absolute top-1 right-1 bg-rose-600 text-white p-1 rounded text-[10px]">
-                                            <i class="ph-bold ph-trash"></i>
-                                        </button>
+                                    <div class="rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                                        <div class="relative aspect-video overflow-hidden">
+                                            <img id="report-photo-img-${idx}-${pIdx}" src="${photoSrc(p)}" class="w-full h-full" style="${photoImgStyle(p)}">
+                                            <button type="button" onclick="removeReportPhoto(${idx}, ${pIdx})" class="absolute top-1 right-1 bg-rose-600 text-white p-1 rounded text-[10px]">
+                                                <i class="ph-bold ph-trash"></i>
+                                            </button>
+                                        </div>
+                                        ${photoControlsHtml('report', pIdx, p, idx)}
                                     </div>
                                 `).join('')}
                             </div>
@@ -1937,7 +2100,7 @@
             Array.from(event.target.files).forEach(file => {
                 if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
                 compressImageFile(file).then(dataUrl => {
-                    projectState.reports[repIdx].photos.push(dataUrl);
+                    projectState.reports[repIdx].photos.push({ src: dataUrl, fit: 'cover', posX: 50, posY: 50, zoom: 100 });
                     renderReportsEditor();
                     saveToStorage();
                     renderEbookPreview();
@@ -2010,7 +2173,23 @@
                         <input type="text" value="${escapeHtml(an.title)}" oninput="updateAnnex(${idx}, 'title', this.value)" class="px-2.5 py-1 text-xs font-bold border border-slate-300 rounded-lg flex-1 mr-2">
                         <button onclick="removeAnnex(${idx})" class="text-rose-500 hover:text-rose-700 text-xs p-1"><i class="ph-bold ph-trash"></i></button>
                     </div>
-                    ${an.type === 'image' ? `<img src="${an.image}" class="max-h-36 rounded border border-slate-200 mx-auto">` : `<textarea rows="4" oninput="updateAnnex(${idx}, 'content', this.value)" class="w-full p-2 text-xs border border-slate-300 rounded-lg">${escapeHtml(an.content || '')}</textarea>`}
+                    ${an.type === 'image' ? `
+                        <div class="rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <div class="h-44 overflow-hidden">
+                                <img id="annex-photo-img-${idx}" src="${an.image}" class="w-full h-full" style="${photoImgStyle(an)}">
+                            </div>
+                            <div class="p-2 bg-white">
+                                <label class="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-600">Tamanho na página
+                                    <select onchange="updatePhotoSetting('annex', ${idx}, 'size', this.value, null)" class="text-[11px] border border-slate-300 rounded px-1.5 py-0.5 bg-white">
+                                        <option value="pequena" ${an.size === 'pequena' ? 'selected' : ''}>Pequena</option>
+                                        <option value="normal" ${!an.size || an.size === 'normal' ? 'selected' : ''}>Normal</option>
+                                        <option value="grande" ${an.size === 'grande' ? 'selected' : ''}>Grande (preenche a área)</option>
+                                        <option value="pagina-inteira" ${an.size === 'pagina-inteira' ? 'selected' : ''}>Página inteira (sem margens)</option>
+                                    </select>
+                                </label>
+                            </div>
+                            ${photoControlsHtml('annex', idx, an, null)}
+                        </div>` : `<textarea rows="4" oninput="updateAnnex(${idx}, 'content', this.value)" class="w-full p-2 text-xs border border-slate-300 rounded-lg">${escapeHtml(an.content || '')}</textarea>`}
                 </div>
             `).join('');
         }
@@ -2020,7 +2199,7 @@
             Array.from(event.target.files).forEach(file => {
                 if (!file.type || file.type.indexOf('image/') !== 0) { showToast('Um dos arquivos não é imagem e foi ignorado.'); return; }
                 compressImageFile(file).then(dataUrl => {
-                    projectState.annexes.push({ type: 'image', title: file.name.replace(/\.[^/.]+$/, ""), image: dataUrl });
+                    projectState.annexes.push({ type: 'image', title: file.name.replace(/\.[^/.]+$/, ""), image: dataUrl, fit: 'contain', size: 'normal', posX: 50, posY: 50, zoom: 100 });
                     renderAnnexesEditor(); saveToStorage(); renderEbookPreview();
                     warnIfImageStillLarge(dataUrl, 'Imagem do anexo');
                 }).catch(() => showToast('Não foi possível processar uma das imagens.'));
@@ -2155,6 +2334,7 @@
                     if (!confirmWithBackup('Carregar este arquivo JSON vai substituir TODO o conteúdo atual. Um backup automático será feito antes.', 'importação de JSON')) return;
                     projectState = parsed;
                     if (!projectState.design) projectState.design = getLabMidiaProjectData().design;
+                    normalizeAllPhotos();
                     populateAllEditors(); saveToStorage(); renderEbookPreview();
                     showToast('Projeto carregado com sucesso!');
                 } catch (err) { showToast('Erro ao ler arquivo JSON.'); }
@@ -2394,7 +2574,10 @@
                     pages.push({ type: 'team' });
                 }
                 if (projectState.introPhotos && projectState.introPhotos.length > 0) {
-                    pages.push({ type: 'introPhotos' });
+                    const introLayout = (projectState.design && projectState.design.introPhotoLayout) || 'auto';
+                    chunkArray(projectState.introPhotos, photoLayoutCount(introLayout)).forEach(chunk => {
+                        pages.push({ type: 'introPhotos', photos: chunk, layout: introLayout });
+                    });
                 }
             }
 
@@ -2468,13 +2651,15 @@
                     });
 
                     if (rep.photos && rep.photos.length > 0) {
-                        const photoChunks = chunkArray(rep.photos, 4);
+                        const reportLayout = (projectState.design && projectState.design.reportPhotoLayout) || 'auto';
+                        const photoChunks = chunkArray(rep.photos, photoLayoutCount(reportLayout));
                         photoChunks.forEach(pChunk => {
                             pages.push({
                                 type: 'reportPhotos',
                                 aula: rep.aula,
                                 modulo: rep.modulo,
-                                photos: pChunk
+                                photos: pChunk,
+                                layout: reportLayout
                             });
                         });
                     }
@@ -2759,7 +2944,7 @@
                                 ${projectState.team.map(member => `
                                     <div class="flex flex-col items-center text-center">
                                         <div class="${isA5 ? 'w-16 h-16 p-0.5 mb-1.5' : 'w-24 h-24 p-1 mb-2'} rounded-full shadow-md" style="background: var(--spectrum-grad);">
-                                            <img src="${member.photo}" class="w-full h-full rounded-full object-cover border-2 border-white bg-white">
+                                            <img src="${member.photo}" class="w-full h-full rounded-full border-2 border-white bg-white" style="${teamPhotoStyle(member)}">
                                         </div>
                                         <h4 class="ebook-title-font font-bold ${isA5 ? 'text-[7.5pt]' : 'text-xs'} text-slate-900 uppercase leading-tight">${escapeHtml(member.name)}</h4>
                                         <p class="${isA5 ? 'text-[6.5pt]' : 'text-[9pt]'} text-slate-500">${escapeHtml(member.role)}</p>
@@ -2783,13 +2968,7 @@
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
                         ${buildPageHeader('APRESENTAÇÃO', 'REGISTROS DA EQUIPE', isA5)}
                         <div class="flex-1 ${bodyPad} flex flex-col justify-center overflow-hidden">
-                            <div class="grid grid-cols-2 ${isA5 ? 'gap-2.5 h-[135mm]' : 'gap-4 h-[195mm]'}">
-                                ${photos.slice(0, 4).map((src, i) => `
-                                    <div class="${photos.length === 3 && i === 0 ? 'col-span-2' : ''} rounded-xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
-                                        <img src="${src}" class="w-full h-full object-cover">
-                                    </div>
-                                `).join('')}
-                            </div>
+                            ${photoGridHtml(pageObj.photos || photos, pageObj.layout || 'auto', isA5)}
                         </div>
                         ${buildPageFooter(pageNum, isA5)}
                     </div>
@@ -2893,13 +3072,7 @@
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
                         ${buildPageHeader(`FOTOS DE AULA ${pageObj.aula}`, pageObj.modulo, isA5)}
                         <div class="flex-1 ${bodyPad} flex flex-col justify-center overflow-hidden">
-                            <div class="grid grid-cols-2 ${isA5 ? 'gap-2.5 h-[135mm]' : 'gap-4 h-[195mm]'}">
-                                ${photos.map((src, i) => `
-                                    <div class="${photos.length === 3 && i === 0 ? 'col-span-2' : ''} rounded-xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
-                                        <img src="${src}" class="w-full h-full object-cover">
-                                    </div>
-                                `).join('')}
-                            </div>
+                            ${photoGridHtml(photos, pageObj.layout || 'auto', isA5)}
                         </div>
                         ${buildPageFooter(pageNum, isA5)}
                     </div>
@@ -3061,13 +3234,28 @@
             // 14. ANEXOS
             if (pageObj.type === 'annexPage') {
                 const an = pageObj.annex;
+                if (an.type === 'image' && an.size === 'pagina-inteira') {
+                    return `
+                    <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
+                        <div class="absolute inset-0 overflow-hidden bg-slate-100">
+                            <img src="${an.image}" class="w-full h-full" style="${photoImgStyle(an)}">
+                        </div>
+                        ${an.title ? `<div class="absolute bottom-0 left-0 right-0 px-4 py-2 bg-black/55 text-white text-center font-bold ${isA5 ? 'text-[8pt]' : 'text-xs'}">${escapeHtml(an.title)}</div>` : ''}
+                    </div>
+                    `;
+                }
+                const annexBoxClass = an.size === 'pequena'
+                    ? (isA5 ? 'h-[70mm]' : 'h-[100mm]') + ' flex items-center justify-center border border-slate-200 rounded-xl overflow-hidden bg-slate-50'
+                    : an.size === 'grande'
+                    ? 'flex-1 flex items-center justify-center overflow-hidden bg-slate-50 rounded-xl'
+                    : (isA5 ? 'h-[135mm]' : 'h-[195mm]') + ' flex items-center justify-center border border-slate-200 rounded-xl overflow-hidden bg-slate-50';
                 return `
                     <div class="ebook-page ${sizeClass}" id="ebook-page-${pageNum}">
                         ${buildPageHeader('ANEXOS', an.title || m.activity, isA5)}
                         <div class="flex-1 ${bodyPad} flex flex-col justify-center overflow-hidden">
                             ${an.type === 'image' ? `
-                                <div class="${isA5 ? 'h-[135mm]' : 'h-[195mm]'} flex items-center justify-center border border-slate-200 rounded-xl overflow-hidden bg-slate-50 p-2">
-                                    <img src="${an.image}" class="max-h-full max-w-full object-contain rounded">
+                                <div class="${annexBoxClass}">
+                                    <img src="${an.image}" class="w-full h-full" style="${photoImgStyle(an)}">
                                 </div>
                             ` : `
                                 <div class="bg-slate-50 border border-slate-200 rounded-xl ${isA5 ? 'p-3.5' : 'p-6'} h-full overflow-hidden">
